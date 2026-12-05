@@ -1,69 +1,200 @@
-import Image from "next/image";
+"use client";
 
-export default function Home() {
-  return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
-    </div>
+import React, { useState, useSyncExternalStore } from "react";
+import { repository } from "@/lib/repository";
+import type { GizoraDatabase, Role } from "@/lib/types";
+import { AppShell, type NavItem } from "@/components/AppShell";
+import { AlertBanner } from "@/components/ui";
+import { AdminPusatView } from "@/components/views/AdminPusatView";
+import { AdminSppgView } from "@/components/views/AdminSppgView";
+import { AdminSekolahView } from "@/components/views/AdminSekolahView";
+import {
+  IconAlert,
+  IconCart,
+  IconChart,
+  IconCheckSquare,
+  IconClipboard,
+  IconDashboard,
+  IconDatabase,
+  IconFile,
+  IconHistory,
+  IconPackage,
+  IconShield,
+  IconTruck,
+  IconUsers,
+  IconUtensils,
+} from "@/components/icons";
+
+const DEFAULT_TAB: Record<Role, string> = {
+  admin_pusat: "dashboard",
+  admin_sppg: "dashboard",
+  admin_sekolah: "dashboard",
+};
+
+const emptySubscribe = () => () => {};
+
+export default function HomePage() {
+  const db = useSyncExternalStore(
+    repository.subscribe,
+    () => repository.getSnapshot(),
+    () => repository.getServerSnapshot()
   );
+  const hydrated = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false
+  );
+  const [activeTab, setActiveTab] = useState<string>("dashboard");
+  const [banner, setBanner] = useState<{ type: "error" | "info"; text: string } | null>(null);
+
+  const activeUser =
+    db.users.find((u) => u.id === db.activeUserId) ?? db.users[0];
+
+  const handleMutate = (
+    fn: (current: GizoraDatabase) => GizoraDatabase,
+    successMsg?: string
+  ) => {
+    try {
+      fn(db);
+      if (successMsg) {
+        setBanner({ type: "info", text: successMsg });
+      } else {
+        setBanner(null);
+      }
+    } catch (err) {
+      setBanner({
+        type: "error",
+        text: err instanceof Error ? err.message : "Terjadi kesalahan saat memproses data.",
+      });
+    }
+  };
+
+  const handleSwitchUser = (userId: string) => {
+    try {
+      const next = repository.setActiveUser(db, userId);
+      const nextUser = next.users.find((u) => u.id === userId);
+      if (nextUser) {
+        setActiveTab(DEFAULT_TAB[nextUser.role]);
+      }
+      setBanner(null);
+    } catch (err) {
+      setBanner({
+        type: "error",
+        text: err instanceof Error ? err.message : "Gagal berpindah akun.",
+      });
+    }
+  };
+
+  const handleResetDemo = () => {
+    repository.resetDemoData();
+    setActiveTab("dashboard");
+    setBanner({ type: "info", text: "Data demo GIZORA telah dikembalikan ke kondisi awal." });
+  };
+
+  const navItems: NavItem[] = buildNavItems(db, activeUser.role, activeUser.dapur_id, activeUser.sekolah_id);
+
+  return (
+    <AppShell
+      db={db}
+      activeUser={activeUser}
+      navItems={navItems}
+      activeTab={activeTab}
+      onSelectTab={(tab) => {
+        setActiveTab(tab);
+        setBanner(null);
+      }}
+      onSwitchUser={handleSwitchUser}
+      onResetDemo={handleResetDemo}
+    >
+      {!hydrated ? (
+        <div className="text-[13px] text-[#787774] py-4">Memuat data prototipe...</div>
+      ) : null}
+
+      {banner ? (
+        <AlertBanner
+          type={banner.type}
+          message={banner.text}
+          onClose={() => setBanner(null)}
+        />
+      ) : null}
+
+      {activeUser.role === "admin_pusat" ? (
+        <AdminPusatView
+          db={db}
+          activeUser={activeUser}
+          activeTab={activeTab}
+          onNavigate={setActiveTab}
+          onMutate={handleMutate}
+        />
+      ) : activeUser.role === "admin_sppg" ? (
+        <AdminSppgView
+          db={db}
+          activeUser={activeUser}
+          activeTab={activeTab}
+          onNavigate={setActiveTab}
+          onMutate={handleMutate}
+        />
+      ) : (
+        <AdminSekolahView
+          db={db}
+          activeUser={activeUser}
+          activeTab={activeTab}
+          onNavigate={setActiveTab}
+          onMutate={handleMutate}
+        />
+      )}
+    </AppShell>
+  );
+}
+
+function buildNavItems(
+  db: GizoraDatabase,
+  role: Role,
+  dapurId: string | null,
+  sekolahId: string | null
+): NavItem[] {
+  if (role === "admin_pusat") {
+    const pendingPo = db.pengadaan.filter((p) => p.status === "Menunggu Persetujuan").length;
+    const escalated = db.keluhan.filter((k) => k.dieskalasi && k.status !== "Selesai").length;
+    return [
+      { id: "dashboard", label: "Dashboard", icon: <IconDashboard /> },
+      { id: "master", label: "Data Master", icon: <IconDatabase /> },
+      { id: "akun", label: "Manajemen Akun", icon: <IconUsers /> },
+      { id: "persetujuan", label: "Persetujuan Pengadaan", icon: <IconCheckSquare />, badge: pendingPo },
+      { id: "evaluasi", label: "Evaluasi SPPG", icon: <IconChart /> },
+      { id: "keluhan", label: "Keluhan & Eskalasi", icon: <IconAlert />, badge: escalated },
+      { id: "laporan", label: "Laporan", icon: <IconFile /> },
+    ];
+  }
+
+  if (role === "admin_sppg") {
+    const lowStock = db.persediaan.filter(
+      (s) => s.dapur_id === dapurId && s.stok_tersedia <= s.stok_minimum
+    ).length;
+    const openKlh = db.keluhan.filter(
+      (k) => k.dapur_id === dapurId && k.status === "Menunggu"
+    ).length;
+    return [
+      { id: "dashboard", label: "Dashboard", icon: <IconDashboard /> },
+      { id: "menu", label: "Menu & Resep", icon: <IconUtensils /> },
+      { id: "gudang", label: "Gudang & Batch", icon: <IconPackage />, badge: lowStock },
+      { id: "pengadaan", label: "Pengadaan", icon: <IconCart /> },
+      { id: "penerimaan", label: "Penerimaan & QC Bahan", icon: <IconClipboard /> },
+      { id: "produksi", label: "Produksi", icon: <IconUtensils /> },
+      { id: "qc-makanan", label: "QC Makanan", icon: <IconShield /> },
+      { id: "distribusi", label: "Distribusi", icon: <IconTruck /> },
+      { id: "keluhan", label: "Keluhan", icon: <IconAlert />, badge: openKlh },
+    ];
+  }
+
+  const pendingConfirm = db.distribusi.filter(
+    (d) => d.sekolah_id === sekolahId && d.status === "Dikirim"
+  ).length;
+  return [
+    { id: "dashboard", label: "Dashboard", icon: <IconDashboard /> },
+    { id: "pengiriman", label: "Pengiriman", icon: <IconTruck /> },
+    { id: "konfirmasi", label: "Konfirmasi Penerimaan", icon: <IconCheckSquare />, badge: pendingConfirm },
+    { id: "keluhan", label: "Keluhan", icon: <IconAlert /> },
+    { id: "riwayat", label: "Riwayat", icon: <IconHistory /> },
+  ];
 }
