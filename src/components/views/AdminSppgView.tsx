@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useState } from "react";
-import { repository } from "@/lib/repository";
 import { DEMO_TODAY } from "@/lib/seed";
 import {
   APPROVAL_THRESHOLD_IDR,
@@ -18,13 +17,15 @@ import {
   AlertBanner,
   DataTable,
   InlineHint,
+  MetricStrip,
   NotionModal,
   PageHeader,
   PrimaryButton,
+  ProgressMeter,
   SecondaryButton,
   SectionCard,
-  StatCard,
   StatusBadge,
+  WorkflowPipeline,
   inputClass,
   labelClass,
 } from "@/components/ui";
@@ -36,7 +37,13 @@ interface Props {
   activeUser: User;
   activeTab: string;
   onNavigate: (tab: string) => void;
-  onMutate: (fn: (current: GizoraDatabase) => GizoraDatabase, successMsg?: string) => void;
+  onAction: (action: string, payload: Record<string, unknown>, successMsg?: string) => Promise<void>;
+}
+
+function getLatestFoodQC(db: GizoraDatabase, produksiId: string) {
+  return db.pemeriksaan_kualitas.find(
+    (qc) => qc.jenis === "Makanan Matang" && qc.produksi_id === produksiId
+  );
 }
 
 export function AdminSppgView({
@@ -44,7 +51,7 @@ export function AdminSppgView({
   activeUser,
   activeTab,
   onNavigate,
-  onMutate,
+  onAction,
 }: Props) {
   const dapurId = activeUser.dapur_id ?? "";
   const dapur = db.dapur.find((d) => d.id === dapurId);
@@ -53,7 +60,6 @@ export function AdminSppgView({
   const sekolahMap = new Map(db.sekolah.map((s) => [s.id, s]));
   const menuMap = new Map(db.menu.map((m) => [m.id, m]));
 
-  // Scoped data per dapur_id
   const myStocks = db.persediaan.filter((s) => s.dapur_id === dapurId);
   const myBatches = db.batch_persediaan
     .filter((b) => b.dapur_id === dapurId)
@@ -71,12 +77,14 @@ export function AdminSppgView({
     (b) => b.jumlah_sisa > 0 && daysUntil(b.tanggal_kedaluwarsa, DEMO_TODAY) <= 5
   );
   const todayProd = myProduksi.filter((p) => p.tanggal_produksi === DEMO_TODAY);
-  const todayProdTotal = todayProd.reduce((a, p) => a + p.total_porsi, 0);
+  const todayProdTotal = todayProd.reduce((a, p) => a + p.jumlah_porsi, 0);
   const todayDist = myDistribusi.filter((d) => d.tanggal_kirim === DEMO_TODAY);
   const newComplaints = myKeluhan.filter((k) => k.status === "Menunggu");
 
   const [gudangTab, setGudangTab] = useState<"ringkasan" | "batch">("ringkasan");
   const [penerimaanTab, setPenerimaanTab] = useState<"terima" | "qc">("terima");
+  const [selectedMenuId, setSelectedMenuId] = useState<string>(db.menu[0]?.id ?? "");
+  const [expandedPoId, setExpandedPoId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
   const [menuModal, setMenuModal] = useState(false);
@@ -95,157 +103,297 @@ export function AdminSppgView({
     );
   }
 
-  // --- DASHBOARD ---
   if (activeTab === "dashboard") {
+    const readyPoCount = myPengadaan.filter(
+      (p) => p.status === "Dipesan" || p.status === "Sebagian Diterima"
+    ).length;
+    const uninspectedBatches = myBatches.filter(
+      (b) => b.penerimaan_id !== null && !myQC.some((q) => q.batch_id === b.id)
+    ).length;
+    const pendingCook = myProduksi.filter((p) => p.status !== "Selesai").length;
+    const needFoodQc = myProduksi.filter(
+      (p) => p.status === "Selesai" && !getLatestFoodQC(db, p.id)
+    ).length;
+    const activeTransit = myDistribusi.filter((d) => d.status === "Dikirim").length;
+    const capPct = Math.min(100, Math.round((todayProdTotal / dapur.kapasitas_porsi_harian) * 100));
+
     return (
       <div>
         <PageHeader
+          eyebrow={`${dapur.kode} • ${dapur.wilayah}`}
           title={dapur.nama}
-          description={`Cakupan: ${dapur.kode} (${dapur.wilayah}) • Kapasitas ${formatAngka(dapur.kapasitas_porsi_harian)} porsi/hari • ${mySekolah.length} sekolah binaan`}
+          description={`Penanggung jawab: ${dapur.penanggung_jawab} • ${mySekolah.length} sekolah binaan aktif`}
+          actions={
+            <PrimaryButton onClick={() => { setFormError(null); onNavigate("produksi"); }}>
+              Buka Produksi Hari Ini
+            </PrimaryButton>
+          }
         />
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
-          <StatCard
-            label="Stok Menipis"
-            value={lowStocks.length}
-            hint="Perlu pengadaan ulang"
-            highlight={lowStocks.length > 0}
-          />
-          <StatCard
-            label="Batch Hampir Kedaluwarsa"
-            value={nearExpiryBatches.length}
-            hint="<= 5 hari lagi (FEFO)"
-            highlight={nearExpiryBatches.length > 0}
-          />
-          <StatCard
-            label="Produksi Hari Ini"
-            value={`${formatAngka(todayProdTotal)} / ${formatAngka(dapur.kapasitas_porsi_harian)}`}
-            hint={`${todayDist.length} pengiriman hari ini`}
-          />
-          <StatCard
-            label="Keluhan Baru"
-            value={newComplaints.length}
-            hint="Menunggu balasan dapur"
-            highlight={newComplaints.length > 0}
-          />
-        </div>
+        <WorkflowPipeline
+          steps={[
+            {
+              id: "pengadaan",
+              step: "01",
+              label: "Pengadaan PO",
+              count: myPengadaan.filter((p) => p.status === "Menunggu Persetujuan").length,
+              detail: "menunggu pusat",
+              statusTone: myPengadaan.some((p) => p.status === "Menunggu Persetujuan") ? "warn" : "accent",
+              onClick: () => onNavigate("pengadaan"),
+            },
+            {
+              id: "penerimaan",
+              step: "02",
+              label: "Terima & QC Bahan",
+              count: readyPoCount,
+              detail: `PO siap terima (${uninspectedBatches} belum QC)`,
+              statusTone: readyPoCount > 0 ? "warn" : "accent",
+              onClick: () => onNavigate("penerimaan"),
+            },
+            {
+              id: "produksi",
+              step: "03",
+              label: "Produksi Dapur",
+              count: pendingCook,
+              detail: "batch belum selesai",
+              statusTone: pendingCook > 0 ? "warn" : "accent",
+              onClick: () => onNavigate("produksi"),
+            },
+            {
+              id: "qc-makanan",
+              step: "04",
+              label: "QC Makanan",
+              count: needFoodQc,
+              detail: "batch tunggu uji suhu",
+              statusTone: needFoodQc > 0 ? "warn" : "accent",
+              onClick: () => onNavigate("qc-makanan"),
+            },
+            {
+              id: "distribusi",
+              step: "05",
+              label: "Distribusi",
+              count: activeTransit,
+              detail: "dalam perjalanan",
+              statusTone: "accent",
+              onClick: () => onNavigate("distribusi"),
+            },
+          ]}
+        />
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-6">
-          <SectionCard
-            title="Prioritas Batch Mendekati Kedaluwarsa"
-            subtitle="Gunakan batch terdekat lebih dulu pada saat produksi"
-            actions={<SecondaryButton onClick={() => onNavigate("gudang")}>Buka Gudang</SecondaryButton>}
-          >
-            <DataTable
-              caption="Batch hampir kedaluwarsa"
-              headers={["Kode Batch", "Bahan", "Sisa", "Kedaluwarsa"]}
-              isEmpty={nearExpiryBatches.length === 0}
-              emptyText="Belum ada batch yang mendekati kedaluwarsa."
+        <MetricStrip
+          items={[
+            {
+              label: "Kapasitas Produksi Hari Ini",
+              value: `${formatAngka(todayProdTotal)} / ${formatAngka(dapur.kapasitas_porsi_harian)}`,
+              progress: capPct,
+              tone: capPct > 90 ? "warn" : "accent",
+              hint: `${capPct}% terpakai pada ${formatTanggal(DEMO_TODAY)}`,
+            },
+            {
+              label: "Stok Di Bawah Minimum",
+              value: lowStocks.length,
+              tone: lowStocks.length > 0 ? "critical" : "default",
+              hint: `${myStocks.length} total bahan dipantau`,
+            },
+            {
+              label: "Batch Dekat Kedaluwarsa",
+              value: nearExpiryBatches.length,
+              tone: nearExpiryBatches.length > 0 ? "warn" : "default",
+              hint: "Batas <= 5 hari (FEFO)",
+            },
+            {
+              label: "Keluhan Menunggu Respon",
+              value: newComplaints.length,
+              tone: newComplaints.length > 0 ? "warn" : "default",
+              hint: `${todayDist.length} pengiriman hari ini`,
+            },
+          ]}
+        />
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <div className="lg:col-span-7 space-y-5">
+            <SectionCard
+              title="Antrean Produksi Hari Ini"
+              subtitle={`Jadwal masak tanggal ${formatTanggal(DEMO_TODAY)} beserta status QC`}
+              noPadding
+              actions={<SecondaryButton onClick={() => onNavigate("produksi")}>Semua Produksi</SecondaryButton>}
             >
-              {nearExpiryBatches.map((b) => {
-                const bhn = bahanMap.get(b.bahan_id);
-                const sisaHari = daysUntil(b.tanggal_kedaluwarsa, DEMO_TODAY);
-                return (
-                  <tr key={b.id} className="hover:bg-[#FBFBFA]">
-                    <td className="px-3.5 py-2 font-medium whitespace-nowrap">{b.kode_batch}</td>
-                    <td className="px-3.5 py-2">{bhn?.nama ?? b.bahan_id}</td>
-                    <td className="px-3.5 py-2 tabular-nums whitespace-nowrap">{formatAngka(b.jumlah_sisa)} {bhn?.satuan}</td>
-                    <td className="px-3.5 py-2 whitespace-nowrap text-[12px]">
-                      {sisaHari <= 2 ? (
-                        <StatusBadge status="Kritis" />
-                      ) : (
-                        <span className="text-[#787774]">{sisaHari} hari lagi</span>
-                      )}
-                    </td>
+              <DataTable
+                embedded
+                caption="Produksi hari ini"
+                headers={["Kode", "Menu", "Porsi", "Status", "QC", "Aksi"]}
+                isEmpty={todayProd.length === 0}
+                emptyText="Belum ada jadwal produksi hari ini."
+              >
+                {todayProd.map((p) => {
+                  const qc = getLatestFoodQC(db, p.id);
+                  const menu = menuMap.get(p.menu_id);
+                  return (
+                    <tr key={p.id} className="hover:bg-[#FBFBFA]">
+                      <td className="px-3.5 py-2.5 font-medium whitespace-nowrap">{p.kode_produksi}</td>
+                      <td className="px-3.5 py-2.5 text-[12px]">{menu?.nama ?? p.menu_id}</td>
+                      <td className="px-3.5 py-2.5 tabular-nums">{formatAngka(p.jumlah_porsi)}</td>
+                      <td className="px-3.5 py-2.5"><StatusBadge status={p.status} /></td>
+                      <td className="px-3.5 py-2.5">
+                        {qc ? <StatusBadge status={qc.hasil} /> : <span className="text-[#6E6D68] text-[12px]">Belum QC</span>}
+                      </td>
+                      <td className="px-3.5 py-2.5">
+                        {p.status === "Dijadwalkan" ? (
+                          <PrimaryButton
+                            onClick={() =>
+                              void onAction(
+                                "startProduksi",
+                                { produksiId: p.id },
+                                `Produksi ${p.kode_produksi} dimulai. Stok bahan dipotong secara FEFO.`
+                              ).catch(() => {})
+                            }
+                          >
+                            Mulai Masak
+                          </PrimaryButton>
+                        ) : p.status === "Diproses" ? (
+                          <PrimaryButton
+                            onClick={() =>
+                              void onAction(
+                                "completeProduksi",
+                                { produksiId: p.id },
+                                `Produksi ${p.kode_produksi} selesai.`
+                              ).catch(() => {})
+                            }
+                          >
+                            Selesai
+                          </PrimaryButton>
+                        ) : (
+                          <span className="text-[12px] text-[#6E6D68]">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </DataTable>
+            </SectionCard>
+
+            <SectionCard
+              title="Keluhan Sekolah Terbaru"
+              subtitle="Tanggapi laporan sekolah agar status tertangani"
+              noPadding
+              actions={<SecondaryButton onClick={() => onNavigate("keluhan")}>Kelola Keluhan</SecondaryButton>}
+            >
+              <DataTable
+                embedded
+                caption="Keluhan terbaru dapur"
+                headers={["Kode", "Sekolah", "Judul", "Status"]}
+                isEmpty={myKeluhan.length === 0}
+                emptyText="Belum ada keluhan masuk."
+              >
+                {myKeluhan.slice(0, 5).map((k) => (
+                  <tr key={k.id} className="hover:bg-[#FBFBFA]">
+                    <td className="px-3.5 py-2.5 font-medium whitespace-nowrap">{k.kode_keluhan}</td>
+                    <td className="px-3.5 py-2.5 text-[#6E6D68]">{sekolahMap.get(k.sekolah_id)?.nama ?? k.sekolah_id}</td>
+                    <td className="px-3.5 py-2.5">{k.judul}</td>
+                    <td className="px-3.5 py-2.5"><StatusBadge status={k.status} /></td>
                   </tr>
-                );
-              })}
-            </DataTable>
-          </SectionCard>
+                ))}
+              </DataTable>
+            </SectionCard>
+          </div>
 
-          <SectionCard
-            title="Status Pengadaan Dapur"
-            subtitle="Pantauan PO aktif &amp; persetujuan Pusat"
-            actions={<SecondaryButton onClick={() => onNavigate("pengadaan")}>Kelola PO</SecondaryButton>}
-          >
-            <DataTable
-              caption="Status pengadaan dapur"
-              headers={["No. PO", "Pemasok", "Total", "Status"]}
-              isEmpty={myPengadaan.length === 0}
+          <div className="lg:col-span-5 space-y-5">
+            <SectionCard
+              title="Prioritas FEFO &amp; Stok Menipis"
+              subtitle="Gunakan batch kedaluwarsa terdekat lebih dulu"
+              actions={<SecondaryButton onClick={() => onNavigate("gudang")}>Gudang</SecondaryButton>}
             >
-              {myPengadaan.slice(0, 5).map((po) => (
-                <tr key={po.id} className="hover:bg-[#FBFBFA]">
-                  <td className="px-3.5 py-2 font-medium whitespace-nowrap">{po.nomor_po}</td>
-                  <td className="px-3.5 py-2 text-[#787774]">{pemasokMap.get(po.pemasok_id)?.nama ?? po.pemasok_id}</td>
-                  <td className="px-3.5 py-2 tabular-nums whitespace-nowrap">{formatRupiah(po.total_biaya)}</td>
-                  <td className="px-3.5 py-2"><StatusBadge status={po.status} /></td>
-                </tr>
-              ))}
-            </DataTable>
-          </SectionCard>
-        </div>
+              <div className="space-y-3">
+                {nearExpiryBatches.map((b) => {
+                  const bhn = bahanMap.get(b.bahan_id);
+                  const sisaHari = daysUntil(b.tanggal_kedaluwarsa, DEMO_TODAY);
+                  return (
+                    <div key={b.id} className="rounded border border-[#E4E3DD] bg-[#FBFBFA] px-3 py-2.5">
+                      <div className="flex items-center justify-between gap-2 text-[12px]">
+                        <span className="font-medium text-[#1C1B18]">{bhn?.nama ?? b.bahan_id}</span>
+                        {sisaHari <= 2 ? (
+                          <StatusBadge status="Kritis" />
+                        ) : (
+                          <span className="text-[#B45309] font-medium tabular-nums">
+                            {sisaHari} hari lagi
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-1 flex items-center justify-between text-[11px] text-[#6E6D68]">
+                        <span>{b.kode_batch}</span>
+                        <span className="tabular-nums">
+                          Sisa {formatAngka(b.jumlah_sisa)} {bhn?.satuan} • Exp {formatTanggal(b.tanggal_kedaluwarsa)}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <SectionCard
-            title="Produksi Hari Ini"
-            subtitle={`Tanggal operasional: ${formatTanggal(DEMO_TODAY)}`}
-            actions={<SecondaryButton onClick={() => onNavigate("produksi")}>Produksi</SecondaryButton>}
-          >
-            <DataTable
-              caption="Produksi hari ini"
-              headers={["Kode", "Porsi", "Status", "QC Makanan"]}
-              isEmpty={todayProd.length === 0}
-              emptyText="Belum ada jadwal produksi hari ini."
+                {lowStocks.length > 0 ? (
+                  <div className="pt-2 border-t border-[#E4E3DD] space-y-2">
+                    <div className="text-[11px] font-medium uppercase tracking-[0.05em] text-[#6E6D68]">
+                      Stok Di Bawah Minimum
+                    </div>
+                    {lowStocks.map((s) => {
+                      const bhn = bahanMap.get(s.bahan_id);
+                      return (
+                        <div key={s.id} className="space-y-1">
+                          <div className="flex justify-between text-[12px]">
+                            <span className="font-medium">{bhn?.nama}</span>
+                            <span className="tabular-nums text-[#B91C1C]">
+                              {formatAngka(s.stok_tersedia)} / {formatAngka(s.stok_minimum)} {bhn?.satuan}
+                            </span>
+                          </div>
+                          <ProgressMeter value={s.stok_tersedia} max={s.stok_minimum} tone="critical" />
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+            </SectionCard>
+
+            <SectionCard
+              title="Status Pengadaan Dapur"
+              subtitle="PO berjalan &amp; persetujuan Pusat"
+              noPadding
+              actions={<SecondaryButton onClick={() => onNavigate("pengadaan")}>PO</SecondaryButton>}
             >
-              {todayProd.map((p) => {
-                const qc = repository.getLatestFoodQC(db, p.id);
-                return (
-                  <tr key={p.id} className="hover:bg-[#FBFBFA]">
-                    <td className="px-3.5 py-2 font-medium whitespace-nowrap">{p.kode_produksi}</td>
-                    <td className="px-3.5 py-2 tabular-nums">{formatAngka(p.total_porsi)}</td>
-                    <td className="px-3.5 py-2"><StatusBadge status={p.status} /></td>
-                    <td className="px-3.5 py-2">
-                      {qc ? <StatusBadge status={qc.hasil} /> : <span className="text-[#787774] text-[12px]">Belum QC</span>}
-                    </td>
+              <DataTable
+                embedded
+                caption="Status pengadaan dapur"
+                headers={["No. PO", "Total", "Status"]}
+                isEmpty={myPengadaan.length === 0}
+              >
+                {myPengadaan.slice(0, 4).map((po) => (
+                  <tr key={po.id} className="hover:bg-[#FBFBFA]">
+                    <td className="px-3.5 py-2 font-medium whitespace-nowrap">{po.nomor_po}</td>
+                    <td className="px-3.5 py-2 tabular-nums whitespace-nowrap">{formatRupiah(po.total_biaya)}</td>
+                    <td className="px-3.5 py-2"><StatusBadge status={po.status} /></td>
                   </tr>
-                );
-              })}
-            </DataTable>
-          </SectionCard>
-
-          <SectionCard
-            title="Keluhan Sekolah Terbaru"
-            subtitle="Tanggapi laporan sekolah pengampu"
-            actions={<SecondaryButton onClick={() => onNavigate("keluhan")}>Buka Keluhan</SecondaryButton>}
-          >
-            <DataTable
-              caption="Keluhan terbaru dapur"
-              headers={["Kode", "Sekolah", "Judul", "Status"]}
-              isEmpty={myKeluhan.length === 0}
-              emptyText="Belum ada keluhan masuk."
-            >
-              {myKeluhan.slice(0, 5).map((k) => (
-                <tr key={k.id} className="hover:bg-[#FBFBFA]">
-                  <td className="px-3.5 py-2 font-medium whitespace-nowrap">{k.kode_keluhan}</td>
-                  <td className="px-3.5 py-2 text-[#787774]">{sekolahMap.get(k.sekolah_id)?.nama ?? k.sekolah_id}</td>
-                  <td className="px-3.5 py-2">{k.judul}</td>
-                  <td className="px-3.5 py-2"><StatusBadge status={k.status} /></td>
-                </tr>
-              ))}
-            </DataTable>
-          </SectionCard>
+                ))}
+              </DataTable>
+            </SectionCard>
+          </div>
         </div>
       </div>
     );
   }
 
-  // --- MENU & RESEP ---
   if (activeTab === "menu") {
+    const activeMenu = db.menu.find((m) => m.id === selectedMenuId) ?? db.menu[0];
+    const activeResep = activeMenu ? db.resep.filter((r) => r.menu_id === activeMenu.id) : [];
+    const activeCost = activeResep.reduce((acc, r) => {
+      const b = bahanMap.get(r.bahan_id);
+      return acc + (b ? b.harga_referensi * r.jumlah_per_porsi : 0);
+    }, 0);
+
     return (
       <div>
         <PageHeader
+          eyebrow="Rantai Pasok"
           title="Menu &amp; Resep"
-          description="Standar menu harian dan komposisi bahan per porsi (unik per menu dan bahan)."
+          description="Pilih menu di panel kiri untuk meninjau dan mengatur takaran bahan per porsi (unik per menu dan bahan)."
           actions={
             <PrimaryButton onClick={() => { setFormError(null); setMenuModal(true); }}>
               <IconPlus className="w-3.5 h-3.5" />
@@ -254,67 +402,105 @@ export function AdminSppgView({
           }
         />
 
-        <div className="space-y-4">
-          {db.menu.map((m) => {
-            const resepItems = db.resep.filter((r) => r.menu_id === m.id);
-            const estCost = resepItems.reduce((acc, r) => {
-              const b = bahanMap.get(r.bahan_id);
-              return acc + (b ? b.harga_referensi * r.jumlah_per_porsi : 0);
-            }, 0);
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <div className="lg:col-span-5">
+            <SectionCard title={`Daftar Menu (${db.menu.length})`} noPadding>
+              <div className="divide-y divide-[#E4E3DD]">
+                {db.menu.map((m) => {
+                  const items = db.resep.filter((r) => r.menu_id === m.id);
+                  const cost = items.reduce((acc, r) => {
+                    const b = bahanMap.get(r.bahan_id);
+                    return acc + (b ? b.harga_referensi * r.jumlah_per_porsi : 0);
+                  }, 0);
+                  const selected = activeMenu?.id === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setSelectedMenuId(m.id)}
+                      className={`w-full text-left px-4 py-3 transition-colors cursor-pointer ${
+                        selected
+                          ? "bg-[#ECFDF3] border-l-[3px] border-l-[#16A34A]"
+                          : "hover:bg-[#FBFBFA] border-l-[3px] border-l-transparent"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-[13px] font-semibold text-[#1C1B18]">{m.nama}</span>
+                        <span className="rounded bg-[#F2F2EE] border border-[#E4E3DD] px-1.5 py-0.5 text-[11px] font-medium text-[#1C1B18] shrink-0">
+                          {m.kategori_usia}
+                        </span>
+                      </div>
+                      <div className="mt-1.5 flex items-center justify-between text-[12px] text-[#6E6D68] tabular-nums">
+                        <span>{m.kalori_kkal} kkal • {m.protein_g}g protein</span>
+                        <span>{items.length} bahan • {formatRupiah(Math.round(cost))}</span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </SectionCard>
+          </div>
 
-            return (
+          <div className="lg:col-span-7">
+            {activeMenu ? (
               <SectionCard
-                key={m.id}
-                title={m.nama}
-                subtitle={`Jenjang ${m.kategori_usia} • ${m.kalori_kkal} kkal • ${m.protein_g}g protein • Estimasi bahan ${formatRupiah(Math.round(estCost))}/porsi`}
+                title={activeMenu.nama}
+                subtitle={`Jenjang ${activeMenu.kategori_usia} • ${activeMenu.kalori_kkal} kkal • ${activeMenu.protein_g}g protein • Estimasi ${formatRupiah(Math.round(activeCost))}/porsi`}
                 actions={
-                  <SecondaryButton
+                  <PrimaryButton
                     onClick={() => {
                       setFormError(null);
-                      setResepModal({ open: true, menuId: m.id });
+                      setResepModal({ open: true, menuId: activeMenu.id });
                     }}
                   >
                     <IconPlus className="w-3.5 h-3.5" />
                     <span>Tambah Bahan</span>
-                  </SecondaryButton>
+                  </PrimaryButton>
                 }
               >
-                {resepItems.length === 0 ? (
+                {activeResep.length === 0 ? (
                   <div className="mb-3">
                     <InlineHint tone="warn">
                       Menu ini belum memiliki bahan resep. Tambahkan minimal 1 bahan agar pemotongan stok gudang berjalan saat produksi.
                     </InlineHint>
                   </div>
                 ) : null}
+
                 <DataTable
-                  caption={`Komposisi resep ${m.nama}`}
-                  headers={["Bahan Makanan", "Takaran / Porsi", "Satuan", "Aksi"]}
-                  isEmpty={resepItems.length === 0}
+                  caption={`Komposisi resep ${activeMenu.nama}`}
+                  headers={["Bahan Makanan", "Takaran / Porsi", "Satuan", "Biaya / Porsi", "Aksi"]}
+                  isEmpty={activeResep.length === 0}
                   emptyText="Belum ada bahan dalam resep ini."
                 >
-                  {resepItems.map((r) => (
-                    <tr key={r.id} className="hover:bg-[#FBFBFA]">
-                      <td className="px-3.5 py-2 font-medium">{bahanMap.get(r.bahan_id)?.nama ?? r.bahan_id}</td>
-                      <td className="px-3.5 py-2 tabular-nums">{r.jumlah_per_porsi}</td>
-                      <td className="px-3.5 py-2 text-[#787774]">{r.satuan}</td>
-                      <td className="px-3.5 py-2">
-                        <SecondaryButton
-                          onClick={() =>
-                            onMutate(
-                              (cur) => repository.deleteResepItem(cur, r.id),
-                              "Bahan dihapus dari resep."
-                            )
-                          }
-                        >
-                          Hapus
-                        </SecondaryButton>
-                      </td>
-                    </tr>
-                  ))}
+                  {activeResep.map((r) => {
+                    const b = bahanMap.get(r.bahan_id);
+                    const sub = b ? Math.round(b.harga_referensi * r.jumlah_per_porsi) : 0;
+                    return (
+                      <tr key={r.id} className="hover:bg-[#FBFBFA]">
+                        <td className="px-3.5 py-2.5 font-medium">{b?.nama ?? r.bahan_id}</td>
+                        <td className="px-3.5 py-2.5 tabular-nums">{r.jumlah_per_porsi}</td>
+                        <td className="px-3.5 py-2.5 text-[#6E6D68]">{b?.satuan ?? "-"}</td>
+                        <td className="px-3.5 py-2.5 tabular-nums text-[#6E6D68]">{formatRupiah(sub)}</td>
+                        <td className="px-3.5 py-2.5">
+                          <SecondaryButton
+                            onClick={() =>
+                              void onAction(
+                                "deleteResepItem",
+                                { resepId: r.id },
+                                "Bahan dihapus dari resep."
+                              ).catch(() => {})
+                            }
+                          >
+                            Hapus
+                          </SecondaryButton>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </DataTable>
               </SectionCard>
-            );
-          })}
+            ) : null}
+          </div>
         </div>
 
         <NotionModal open={menuModal} onClose={() => setMenuModal(false)} title="Tambah Menu Baru">
@@ -322,11 +508,8 @@ export function AdminSppgView({
             error={formError}
             onError={setFormError}
             onClose={() => setMenuModal(false)}
-            onSubmit={(payload) => {
-              onMutate(
-                (cur) => repository.createMenu(cur, payload),
-                "Menu baru berhasil ditambahkan."
-              );
+            onSubmit={async (payload) => {
+              await onAction("createMenu", payload, "Menu baru berhasil ditambahkan.");
               setMenuModal(false);
             }}
           />
@@ -344,11 +527,8 @@ export function AdminSppgView({
               error={formError}
               onError={setFormError}
               onClose={() => setResepModal({ open: false })}
-              onSubmit={(payload) => {
-                onMutate(
-                  (cur) => repository.addResepItem(cur, payload),
-                  "Bahan ditambahkan ke resep."
-                );
+              onSubmit={async (payload) => {
+                await onAction("addResepItem", payload, "Bahan ditambahkan ke resep.");
                 setResepModal({ open: false });
               }}
             />
@@ -358,16 +538,16 @@ export function AdminSppgView({
     );
   }
 
-  // --- GUDANG ---
   if (activeTab === "gudang") {
     return (
       <div>
         <PageHeader
-          title={`Gudang & Batch — ${dapur.kode}`}
-          description="Total stok tersedia per bahan (unik per dapur &amp; bahan) serta daftar batch berdasarkan kedaluwarsa (FEFO)."
+          eyebrow={`Gudang • ${dapur.kode}`}
+          title="Gudang &amp; Batch Persediaan"
+          description="Stok agregat per bahan (unik per dapur &amp; bahan) serta jejak batch penerimaan berurut kedaluwarsa (FEFO)."
         />
 
-        <div className="flex gap-1 mb-4 border-b border-[#E6E5E0] pb-2" role="tablist" aria-label="Tampilan gudang">
+        <div className="flex gap-1 mb-4 border-b border-[#E4E3DD] pb-2" role="tablist" aria-label="Tampilan gudang">
           {(
             [
               ["ringkasan", `Ringkasan Stok (${myStocks.length})`],
@@ -382,8 +562,8 @@ export function AdminSppgView({
               onClick={() => setGudangTab(id)}
               className={`rounded px-3 py-1.5 text-[13px] font-medium cursor-pointer ${
                 gudangTab === id
-                  ? "bg-[#F0FDF4] text-[#15803D]"
-                  : "text-[#787774] hover:bg-[#EFEFED] hover:text-[#37352F]"
+                  ? "bg-[#FFFFFF] text-[#1C1B18] border border-[#E4E3DD]"
+                  : "text-[#6E6D68] hover:bg-[#ECECE7] hover:text-[#1C1B18] border border-transparent"
               }`}
             >
               {label}
@@ -394,7 +574,7 @@ export function AdminSppgView({
         {gudangTab === "ringkasan" ? (
           <DataTable
             caption="Ringkasan stok gudang dapur"
-            headers={["Kode", "Nama Bahan", "Stok Tersedia", "Stok Minimum", "Kondisi", "Diperbarui"]}
+            headers={["Kode", "Nama Bahan", "Stok Tersedia", "Stok Minimum", "Level Stok", "Kondisi", "Diperbarui"]}
             isEmpty={myStocks.length === 0}
           >
             {myStocks.map((s) => {
@@ -402,22 +582,21 @@ export function AdminSppgView({
               const isLow = s.stok_tersedia <= s.stok_minimum;
               return (
                 <tr key={s.id} className="hover:bg-[#FBFBFA]">
-                  <td className="px-3.5 py-2.5 text-[#787774] whitespace-nowrap">{b?.kode ?? "-"}</td>
+                  <td className="px-3.5 py-2.5 text-[#6E6D68] whitespace-nowrap">{b?.kode ?? "-"}</td>
                   <td className="px-3.5 py-2.5 font-medium">{b?.nama ?? s.bahan_id}</td>
                   <td className="px-3.5 py-2.5 tabular-nums font-medium whitespace-nowrap">
                     {formatAngka(s.stok_tersedia)} {b?.satuan}
                   </td>
-                  <td className="px-3.5 py-2.5 tabular-nums text-[#787774] whitespace-nowrap">
+                  <td className="px-3.5 py-2.5 tabular-nums text-[#6E6D68] whitespace-nowrap">
                     {formatAngka(s.stok_minimum)} {b?.satuan}
                   </td>
-                  <td className="px-3.5 py-2.5">
-                    {isLow ? (
-                      <StatusBadge status="Kritis" />
-                    ) : (
-                      <span className="text-[12px] text-[#787774]">Cukup</span>
-                    )}
+                  <td className="px-3.5 py-2.5 w-32">
+                    <ProgressMeter value={s.stok_tersedia} max={s.stok_minimum * 2} tone={isLow ? "critical" : "accent"} />
                   </td>
-                  <td className="px-3.5 py-2.5 text-[#787774] whitespace-nowrap">{formatTanggal(s.updated_at)}</td>
+                  <td className="px-3.5 py-2.5">
+                    {isLow ? <StatusBadge status="Kritis" /> : <StatusBadge status="Aktif" />}
+                  </td>
+                  <td className="px-3.5 py-2.5 text-[#6E6D68] whitespace-nowrap">{formatTanggal(s.updated_at)}</td>
                 </tr>
               );
             })}
@@ -425,7 +604,7 @@ export function AdminSppgView({
         ) : (
           <DataTable
             caption="Daftar batch persediaan FEFO"
-            headers={["Kode Batch", "Bahan", "Jumlah Awal", "Sisa Stok", "Tgl Masuk", "Kedaluwarsa", "Keterangan"]}
+            headers={["Kode Batch", "Bahan", "Diterima", "Ditolak", "Sisa Stok", "Kedaluwarsa", "Sisa Waktu"]}
             isEmpty={myBatches.length === 0}
           >
             {myBatches.map((b) => {
@@ -435,19 +614,19 @@ export function AdminSppgView({
                 <tr key={b.id} className="hover:bg-[#FBFBFA]">
                   <td className="px-3.5 py-2.5 font-medium whitespace-nowrap">{b.kode_batch}</td>
                   <td className="px-3.5 py-2.5">{bhn?.nama ?? b.bahan_id}</td>
-                  <td className="px-3.5 py-2.5 tabular-nums text-[#787774] whitespace-nowrap">{formatAngka(b.jumlah_awal)} {bhn?.satuan}</td>
+                  <td className="px-3.5 py-2.5 tabular-nums text-[#6E6D68] whitespace-nowrap">{formatAngka(b.jumlah_diterima)} {bhn?.satuan}</td>
+                  <td className="px-3.5 py-2.5 tabular-nums text-[#6E6D68] whitespace-nowrap">{formatAngka(b.jumlah_ditolak)} {bhn?.satuan}</td>
                   <td className="px-3.5 py-2.5 tabular-nums font-medium whitespace-nowrap">{formatAngka(b.jumlah_sisa)} {bhn?.satuan}</td>
-                  <td className="px-3.5 py-2.5 text-[#787774] whitespace-nowrap">{formatTanggal(b.tanggal_masuk)}</td>
                   <td className="px-3.5 py-2.5 whitespace-nowrap">{formatTanggal(b.tanggal_kedaluwarsa)}</td>
                   <td className="px-3.5 py-2.5 whitespace-nowrap text-[12px]">
                     {b.jumlah_sisa <= 0 ? (
-                      <span className="text-[#787774]">Habis terpakai</span>
+                      <span className="text-[#6E6D68]">Habis / Ditolak</span>
                     ) : days <= 2 ? (
                       <StatusBadge status="Kritis" />
                     ) : days <= 5 ? (
-                      <span className="text-[#37352F] font-medium">{days} hari lagi</span>
+                      <span className="text-[#B45309] font-medium">{days} hari lagi</span>
                     ) : (
-                      <span className="text-[#787774]">Normal</span>
+                      <span className="text-[#6E6D68]">{days} hari lagi</span>
                     )}
                   </td>
                 </tr>
@@ -459,13 +638,13 @@ export function AdminSppgView({
     );
   }
 
-  // --- PENGADAAN ---
   if (activeTab === "pengadaan") {
     return (
       <div>
         <PageHeader
-          title={`Pengadaan Bahan — ${dapur.kode}`}
-          description={`PO > ${formatRupiah(APPROVAL_THRESHOLD_IDR)} otomatis berstatus Menunggu Persetujuan Pusat. Pemasok Nonaktif dinonaktifkan pada pilihan PO.`}
+          eyebrow={`Rantai Pasok • ${dapur.kode}`}
+          title="Pengadaan Bahan (PO)"
+          description={`PO > ${formatRupiah(APPROVAL_THRESHOLD_IDR)} otomatis menunggu persetujuan Pusat. Klik nomor PO untuk melihat rincian item.`}
           actions={
             <PrimaryButton onClick={() => { setFormError(null); setPoModal(true); }}>
               <IconPlus className="w-3.5 h-3.5" />
@@ -481,31 +660,67 @@ export function AdminSppgView({
         >
           {myPengadaan.map((po) => {
             const canCancel = po.status === "Menunggu Persetujuan" || po.status === "Dipesan";
+            const isExpanded = expandedPoId === po.id;
+            const items = db.detail_pengadaan.filter((d) => d.pengadaan_id === po.id);
             return (
-              <tr key={po.id} className="hover:bg-[#FBFBFA]">
-                <td className="px-3.5 py-2.5 font-medium whitespace-nowrap">{po.nomor_po}</td>
-                <td className="px-3.5 py-2.5 text-[#787774] whitespace-nowrap">{formatTanggal(po.tanggal_pengadaan)}</td>
-                <td className="px-3.5 py-2.5">{pemasokMap.get(po.pemasok_id)?.nama ?? po.pemasok_id}</td>
-                <td className="px-3.5 py-2.5 tabular-nums font-medium whitespace-nowrap">{formatRupiah(po.total_biaya)}</td>
-                <td className="px-3.5 py-2.5"><StatusBadge status={po.status} /></td>
-                <td className="px-3.5 py-2.5 text-[#787774] max-w-xs truncate">{po.catatan_persetujuan ?? po.catatan_pengajuan}</td>
-                <td className="px-3.5 py-2.5">
-                  {canCancel ? (
-                    <SecondaryButton
-                      onClick={() =>
-                        onMutate(
-                          (cur) => repository.cancelPengadaan(cur, po.id),
-                          `PO ${po.nomor_po} dibatalkan.`
-                        )
-                      }
+              <React.Fragment key={po.id}>
+                <tr className="hover:bg-[#FBFBFA]">
+                  <td className="px-3.5 py-2.5 font-medium whitespace-nowrap">
+                    <button
+                      type="button"
+                      onClick={() => setExpandedPoId(isExpanded ? null : po.id)}
+                      className="text-left hover:text-[#15803D] underline decoration-[#E4E3DD] underline-offset-2 cursor-pointer"
                     >
-                      Batalkan
-                    </SecondaryButton>
-                  ) : (
-                    <span className="text-[12px] text-[#787774]">—</span>
-                  )}
-                </td>
-              </tr>
+                      {po.nomor_po}
+                    </button>
+                  </td>
+                  <td className="px-3.5 py-2.5 text-[#6E6D68] whitespace-nowrap">{formatTanggal(po.tanggal_pengadaan)}</td>
+                  <td className="px-3.5 py-2.5">{pemasokMap.get(po.pemasok_id)?.nama ?? po.pemasok_id}</td>
+                  <td className="px-3.5 py-2.5 tabular-nums font-medium whitespace-nowrap">{formatRupiah(po.total_biaya)}</td>
+                  <td className="px-3.5 py-2.5"><StatusBadge status={po.status} /></td>
+                  <td className="px-3.5 py-2.5 text-[#6E6D68] max-w-xs truncate">{po.catatan_persetujuan ?? po.catatan_pengajuan}</td>
+                  <td className="px-3.5 py-2.5">
+                    {canCancel ? (
+                      <SecondaryButton
+                        onClick={() =>
+                          void onAction(
+                            "cancelPengadaan",
+                            { pengadaanId: po.id },
+                            `PO ${po.nomor_po} dibatalkan.`
+                          ).catch(() => {})
+                        }
+                      >
+                        Batalkan
+                      </SecondaryButton>
+                    ) : (
+                      <span className="text-[12px] text-[#6E6D68]">—</span>
+                    )}
+                  </td>
+                </tr>
+                {isExpanded ? (
+                  <tr className="bg-[#FBFBFA]">
+                    <td colSpan={7} className="px-5 py-3">
+                      <div className="text-[11px] font-medium uppercase tracking-[0.05em] text-[#6E6D68] mb-2">
+                        Rincian Item PO ({items.length})
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                        {items.map((it) => {
+                          const b = bahanMap.get(it.bahan_id);
+                          return (
+                            <div key={it.id} className="rounded border border-[#E4E3DD] bg-[#FFFFFF] px-3 py-2 text-[12px]">
+                              <div className="font-medium text-[#1C1B18]">{b?.nama ?? it.bahan_id}</div>
+                              <div className="mt-1 flex justify-between text-[#6E6D68] tabular-nums">
+                                <span>Diminta {formatAngka(it.jumlah_diminta)} {b?.satuan}</span>
+                                <span>Diterima {formatAngka(it.jumlah_diterima)}</span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </td>
+                  </tr>
+                ) : null}
+              </React.Fragment>
             );
           })}
         </DataTable>
@@ -519,13 +734,11 @@ export function AdminSppgView({
         >
           <CreatePengadaanForm
             db={db}
-            dapurId={dapurId}
-            userId={activeUser.id}
             error={formError}
             onError={setFormError}
             onClose={() => setPoModal(false)}
-            onSubmit={(nextFn) => {
-              onMutate(nextFn, "Pengajuan pengadaan berhasil dibuat.");
+            onSubmit={async (payload) => {
+              await onAction("createPengadaan", payload, "Pengajuan pengadaan berhasil dibuat.");
               setPoModal(false);
             }}
           />
@@ -534,10 +747,11 @@ export function AdminSppgView({
     );
   }
 
-  // --- PENERIMAAN & QC BAHAN ---
   if (activeTab === "penerimaan") {
     const myPenerimaanIds = new Set(myPenerimaan.map((p) => p.id));
-    const myDetailPenerimaan = db.detail_penerimaan.filter((d) => myPenerimaanIds.has(d.penerimaan_id));
+    const receivedBatches = myBatches.filter(
+      (b) => b.penerimaan_id !== null && myPenerimaanIds.has(b.penerimaan_id)
+    );
     const qcBahanList = myQC.filter((q) => q.jenis === "Bahan Baku");
     const readyPos = myPengadaan.filter(
       (p) => p.status === "Dipesan" || p.status === "Sebagian Diterima"
@@ -546,12 +760,13 @@ export function AdminSppgView({
     return (
       <div>
         <PageHeader
-          title={`Penerimaan & QC Bahan — ${dapur.kode}`}
-          description="Catat penerimaan dari PO berstatus Dipesan/Sebagian Diterima (batch dibuat hanya untuk item diterima), lalu periksa mutu bahan."
+          eyebrow={`Rantai Pasok • ${dapur.kode}`}
+          title="Penerimaan &amp; QC Bahan Baku"
+          description="Catat penerimaan surat jalan sekaligus membentuk batch stok FEFO, lalu catat hasil pemeriksaan mutu bahan."
           actions={
             <div className="flex flex-wrap gap-2">
               <SecondaryButton
-                disabled={myDetailPenerimaan.length === 0}
+                disabled={receivedBatches.length === 0}
                 onClick={() => { setFormError(null); setQcBahanModal(true); }}
               >
                 Catat QC Bahan
@@ -575,10 +790,10 @@ export function AdminSppgView({
           </div>
         ) : null}
 
-        <div className="flex gap-1 mb-4 border-b border-[#E6E5E0] pb-2" role="tablist" aria-label="Penerimaan dan QC bahan">
+        <div className="flex gap-1 mb-4 border-b border-[#E4E3DD] pb-2" role="tablist" aria-label="Penerimaan dan QC bahan">
           {(
             [
-              ["terima", `Riwayat Penerimaan (${myDetailPenerimaan.length})`],
+              ["terima", `Riwayat Penerimaan & Batch (${receivedBatches.length})`],
               ["qc", `QC Bahan Baku (${qcBahanList.length})`],
             ] as const
           ).map(([id, label]) => (
@@ -590,8 +805,8 @@ export function AdminSppgView({
               onClick={() => setPenerimaanTab(id)}
               className={`rounded px-3 py-1.5 text-[13px] font-medium cursor-pointer ${
                 penerimaanTab === id
-                  ? "bg-[#F0FDF4] text-[#15803D]"
-                  : "text-[#787774] hover:bg-[#EFEFED] hover:text-[#37352F]"
+                  ? "bg-[#FFFFFF] text-[#1C1B18] border border-[#E4E3DD]"
+                  : "text-[#6E6D68] hover:bg-[#ECECE7] hover:text-[#1C1B18] border border-transparent"
               }`}
             >
               {label}
@@ -601,24 +816,25 @@ export function AdminSppgView({
 
         {penerimaanTab === "terima" ? (
           <DataTable
-            caption="Rincian penerimaan bahan baku"
-            headers={["Surat Jalan", "Tanggal", "Bahan", "Diterima (Masuk Batch)", "Ditolak", "Kedaluwarsa", "QC"]}
-            isEmpty={myDetailPenerimaan.length === 0}
+            caption="Rincian penerimaan dan batch bahan baku"
+            headers={["Surat Jalan", "Kode Batch", "Tanggal", "Bahan", "Diterima", "Ditolak", "Kedaluwarsa", "QC"]}
+            isEmpty={receivedBatches.length === 0}
           >
-            {myDetailPenerimaan.map((dp) => {
-              const hdr = myPenerimaan.find((h) => h.id === dp.penerimaan_id);
-              const bhn = bahanMap.get(dp.bahan_id);
-              const qc = qcBahanList.find((q) => q.detail_penerimaan_id === dp.id);
+            {receivedBatches.map((bt) => {
+              const hdr = myPenerimaan.find((h) => h.id === bt.penerimaan_id);
+              const bhn = bahanMap.get(bt.bahan_id);
+              const qc = qcBahanList.find((q) => q.batch_id === bt.id);
               return (
-                <tr key={dp.id} className="hover:bg-[#FBFBFA]">
+                <tr key={bt.id} className="hover:bg-[#FBFBFA]">
                   <td className="px-3.5 py-2.5 font-medium whitespace-nowrap">{hdr?.nomor_surat_jalan ?? "-"}</td>
-                  <td className="px-3.5 py-2.5 text-[#787774] whitespace-nowrap">{formatTanggal(hdr?.tanggal_terima)}</td>
-                  <td className="px-3.5 py-2.5">{bhn?.nama ?? dp.bahan_id}</td>
-                  <td className="px-3.5 py-2.5 tabular-nums font-medium whitespace-nowrap">{formatAngka(dp.jumlah_diterima)} {bhn?.satuan}</td>
-                  <td className="px-3.5 py-2.5 tabular-nums text-[#787774] whitespace-nowrap">{formatAngka(dp.jumlah_ditolak)} {bhn?.satuan}</td>
-                  <td className="px-3.5 py-2.5 whitespace-nowrap">{formatTanggal(dp.tanggal_kedaluwarsa)}</td>
+                  <td className="px-3.5 py-2.5 text-[#6E6D68] whitespace-nowrap">{bt.kode_batch}</td>
+                  <td className="px-3.5 py-2.5 text-[#6E6D68] whitespace-nowrap">{formatTanggal(bt.tanggal_masuk)}</td>
+                  <td className="px-3.5 py-2.5">{bhn?.nama ?? bt.bahan_id}</td>
+                  <td className="px-3.5 py-2.5 tabular-nums font-medium whitespace-nowrap">{formatAngka(bt.jumlah_diterima)} {bhn?.satuan}</td>
+                  <td className="px-3.5 py-2.5 tabular-nums text-[#6E6D68] whitespace-nowrap">{formatAngka(bt.jumlah_ditolak)} {bhn?.satuan}</td>
+                  <td className="px-3.5 py-2.5 whitespace-nowrap">{formatTanggal(bt.tanggal_kedaluwarsa)}</td>
                   <td className="px-3.5 py-2.5">
-                    {qc ? <StatusBadge status={qc.hasil} /> : <span className="text-[#787774] text-[12px]">Belum QC</span>}
+                    {qc ? <StatusBadge status={qc.hasil} /> : <span className="text-[#6E6D68] text-[12px]">Belum QC</span>}
                   </td>
                 </tr>
               );
@@ -627,20 +843,21 @@ export function AdminSppgView({
         ) : (
           <DataTable
             caption="Daftar pemeriksaan kualitas bahan baku"
-            headers={["Tanggal", "Surat Jalan", "Bahan", "Hasil", "Pemeriksa", "Catatan"]}
+            headers={["Tanggal", "Kode Batch", "Surat Jalan", "Bahan", "Hasil", "Pemeriksa", "Catatan"]}
             isEmpty={qcBahanList.length === 0}
           >
             {qcBahanList.map((q) => {
-              const dp = db.detail_penerimaan.find((d) => d.id === q.detail_penerimaan_id);
-              const hdr = dp ? db.penerimaan_bahan.find((h) => h.id === dp.penerimaan_id) : null;
-              const bhn = dp ? bahanMap.get(dp.bahan_id) : null;
+              const bt = myBatches.find((b) => b.id === q.batch_id);
+              const hdr = bt?.penerimaan_id ? myPenerimaan.find((h) => h.id === bt.penerimaan_id) : null;
+              const bhn = bt ? bahanMap.get(bt.bahan_id) : null;
               return (
                 <tr key={q.id} className="hover:bg-[#FBFBFA]">
-                  <td className="px-3.5 py-2.5 text-[#787774] whitespace-nowrap">{formatTanggal(q.tanggal_periksa)}</td>
-                  <td className="px-3.5 py-2.5 font-medium whitespace-nowrap">{hdr?.nomor_surat_jalan ?? q.detail_penerimaan_id}</td>
+                  <td className="px-3.5 py-2.5 text-[#6E6D68] whitespace-nowrap">{formatTanggal(q.tanggal_periksa)}</td>
+                  <td className="px-3.5 py-2.5 font-medium whitespace-nowrap">{bt?.kode_batch ?? q.batch_id}</td>
+                  <td className="px-3.5 py-2.5 text-[#6E6D68] whitespace-nowrap">{hdr?.nomor_surat_jalan ?? "-"}</td>
                   <td className="px-3.5 py-2.5">{bhn?.nama ?? "-"}</td>
                   <td className="px-3.5 py-2.5"><StatusBadge status={q.hasil} /></td>
-                  <td className="px-3.5 py-2.5 text-[#787774]">{q.pemeriksa}</td>
+                  <td className="px-3.5 py-2.5 text-[#6E6D68]">{q.pemeriksa}</td>
                   <td className="px-3.5 py-2.5">{q.catatan}</td>
                 </tr>
               );
@@ -652,18 +869,21 @@ export function AdminSppgView({
           open={terimaModal}
           onClose={() => setTerimaModal(false)}
           title="Catat Penerimaan Bahan Baku"
-          subtitle="Batch stok gudang hanya dibuat untuk item dengan jumlah diterima > 0."
+          subtitle="Batch stok gudang (FEFO) otomatis tercatat dengan jumlah diterima &amp; ditolak."
           maxWidth="max-w-2xl"
         >
           <PenerimaanForm
             db={db}
             dapurId={dapurId}
-            receiverName={activeUser.nama}
             error={formError}
             onError={setFormError}
             onClose={() => setTerimaModal(false)}
-            onSubmit={(nextFn) => {
-              onMutate(nextFn, "Penerimaan bahan tercatat dan batch stok ditambahkan.");
+            onSubmit={async (payload) => {
+              await onAction(
+                "recordPenerimaanBahan",
+                payload,
+                "Penerimaan bahan tercatat dan batch stok ditambahkan."
+              );
               setTerimaModal(false);
             }}
           />
@@ -673,19 +893,18 @@ export function AdminSppgView({
           open={qcBahanModal}
           onClose={() => setQcBahanModal(false)}
           title="QC Bahan Baku"
-          subtitle="Terhubung ke Detail Penerimaan (produksi_id: null)."
+          subtitle="Terhubung ke Batch Penerimaan (produksi_id: null)."
         >
           <QcBahanForm
             db={db}
             myPenerimaan={myPenerimaan}
-            myDetailPenerimaan={myDetailPenerimaan}
-            dapurId={dapurId}
+            receivedBatches={receivedBatches}
             defaultInspector={activeUser.nama}
             error={formError}
             onError={setFormError}
             onClose={() => setQcBahanModal(false)}
-            onSubmit={(nextFn) => {
-              onMutate(nextFn, "Hasil QC Bahan Baku tersimpan.");
+            onSubmit={async (payload) => {
+              await onAction("recordQC", payload, "Hasil QC Bahan Baku tersimpan.");
               setQcBahanModal(false);
             }}
           />
@@ -694,14 +913,14 @@ export function AdminSppgView({
     );
   }
 
-  // --- PRODUKSI ---
   if (activeTab === "produksi") {
     const pctCap = Math.min(100, Math.round((todayProdTotal / dapur.kapasitas_porsi_harian) * 100));
     return (
       <div>
         <PageHeader
-          title={`Produksi Harian — ${dapur.kode}`}
-          description="Jadwalkan produksi sesuai kapasitas harian dapur. Menekan Mulai Masak otomatis memotong batch persediaan secara FEFO."
+          eyebrow={`Dapur & Mutu • ${dapur.kode}`}
+          title="Produksi Harian"
+          description="Setiap jadwal terikat ke 1 menu dan jumlah porsi. Menekan Mulai Masak otomatis memotong batch stok secara FEFO."
           actions={
             <PrimaryButton onClick={() => { setFormError(null); setProdModal(true); }}>
               <IconPlus className="w-3.5 h-3.5" />
@@ -710,50 +929,46 @@ export function AdminSppgView({
           }
         />
 
-        <div className="mb-5 rounded-md border border-[#E6E5E0] bg-[#FBFBFA] p-4">
+        <div className="mb-5 rounded-md border border-[#E4E3DD] bg-[#FFFFFF] p-4">
           <div className="flex flex-wrap items-center justify-between gap-2 text-[13px] mb-2">
-            <span className="font-medium">Kapasitas Produksi Hari Ini ({formatTanggal(DEMO_TODAY)})</span>
+            <span className="font-medium">Kapasitas Terpakai Hari Ini ({formatTanggal(DEMO_TODAY)})</span>
             <span className="tabular-nums font-semibold">
               {formatAngka(todayProdTotal)} / {formatAngka(dapur.kapasitas_porsi_harian)} porsi ({pctCap}%)
             </span>
           </div>
-          <div className="h-2 w-full rounded bg-[#E6E5E0] overflow-hidden">
-            <div className="h-full bg-[#16A34A]" style={{ width: `${pctCap}%` }} />
-          </div>
+          <ProgressMeter value={todayProdTotal} max={dapur.kapasitas_porsi_harian} tone={pctCap > 90 ? "warn" : "accent"} />
         </div>
 
         <DataTable
           caption="Daftar produksi dapur"
-          headers={["Kode Produksi", "Tanggal", "Rincian Menu", "Total Porsi", "Status", "QC Makanan", "Aksi"]}
+          headers={["Kode Produksi", "Tanggal", "Menu Masakan", "Jumlah Porsi", "Status", "QC Makanan", "Aksi"]}
           isEmpty={myProduksi.length === 0}
         >
           {myProduksi.map((p) => {
-            const dets = db.detail_produksi.filter((d) => d.produksi_id === p.id);
-            const qc = repository.getLatestFoodQC(db, p.id);
+            const menu = menuMap.get(p.menu_id);
+            const qc = getLatestFoodQC(db, p.id);
             return (
-              <tr key={p.id} className="hover:bg-[#FBFBFA] align-top">
+              <tr key={p.id} className="hover:bg-[#FBFBFA]">
                 <td className="px-3.5 py-2.5 font-medium whitespace-nowrap">{p.kode_produksi}</td>
-                <td className="px-3.5 py-2.5 text-[#787774] whitespace-nowrap">{formatTanggal(p.tanggal_produksi)}</td>
+                <td className="px-3.5 py-2.5 text-[#6E6D68] whitespace-nowrap">{formatTanggal(p.tanggal_produksi)}</td>
                 <td className="px-3.5 py-2.5">
-                  {dets.map((d) => (
-                    <div key={d.id} className="text-[12px]">
-                      {menuMap.get(d.menu_id)?.nama ?? d.menu_id} ({formatAngka(d.jumlah_porsi)})
-                    </div>
-                  ))}
+                  <div className="font-medium">{menu?.nama ?? p.menu_id}</div>
+                  {p.catatan ? <div className="text-[11px] text-[#6E6D68]">{p.catatan}</div> : null}
                 </td>
-                <td className="px-3.5 py-2.5 tabular-nums font-medium">{formatAngka(p.total_porsi)}</td>
+                <td className="px-3.5 py-2.5 tabular-nums font-medium">{formatAngka(p.jumlah_porsi)}</td>
                 <td className="px-3.5 py-2.5"><StatusBadge status={p.status} /></td>
                 <td className="px-3.5 py-2.5">
-                  {qc ? <StatusBadge status={qc.hasil} /> : <span className="text-[12px] text-[#787774]">Belum QC</span>}
+                  {qc ? <StatusBadge status={qc.hasil} /> : <span className="text-[12px] text-[#6E6D68]">Belum QC</span>}
                 </td>
                 <td className="px-3.5 py-2.5">
                   {p.status === "Dijadwalkan" ? (
                     <PrimaryButton
                       onClick={() =>
-                        onMutate(
-                          (cur) => repository.startProduksi(cur, p.id),
+                        void onAction(
+                          "startProduksi",
+                          { produksiId: p.id },
                           `Produksi ${p.kode_produksi} dimulai. Stok bahan dipotong secara FEFO.`
-                        )
+                        ).catch(() => {})
                       }
                     >
                       Mulai Masak
@@ -761,16 +976,17 @@ export function AdminSppgView({
                   ) : p.status === "Diproses" ? (
                     <PrimaryButton
                       onClick={() =>
-                        onMutate(
-                          (cur) => repository.completeProduksi(cur, p.id),
+                        void onAction(
+                          "completeProduksi",
+                          { produksiId: p.id },
                           `Produksi ${p.kode_produksi} selesai. Lanjutkan ke QC Makanan sebelum kirim.`
-                        )
+                        ).catch(() => {})
                       }
                     >
                       Tandai Selesai
                     </PrimaryButton>
                   ) : (
-                    <span className="text-[12px] text-[#787774]">Selesai</span>
+                    <span className="text-[12px] text-[#6E6D68]">Selesai</span>
                   )}
                 </td>
               </tr>
@@ -787,12 +1003,11 @@ export function AdminSppgView({
           <CreateProduksiForm
             db={db}
             dapurId={dapurId}
-            userId={activeUser.id}
             error={formError}
             onError={setFormError}
             onClose={() => setProdModal(false)}
-            onSubmit={(nextFn) => {
-              onMutate(nextFn, "Jadwal produksi berhasil dibuat.");
+            onSubmit={async (payload) => {
+              await onAction("createProduksi", payload, "Jadwal produksi berhasil dibuat.");
               setProdModal(false);
             }}
           />
@@ -801,7 +1016,6 @@ export function AdminSppgView({
     );
   }
 
-  // --- QC MAKANAN MATANG ---
   if (activeTab === "qc-makanan") {
     const qcMakananList = myQC.filter((q) => q.jenis === "Makanan Matang");
     const completedProds = myProduksi.filter((p) => p.status === "Selesai");
@@ -809,8 +1023,9 @@ export function AdminSppgView({
     return (
       <div>
         <PageHeader
-          title={`QC Makanan Matang — ${dapur.kode}`}
-          description="Catat suhu inti dan kelayakan makanan dari produksi Selesai. Hasil Ditolak memblokir pembuatan distribusi."
+          eyebrow={`Dapur & Mutu • ${dapur.kode}`}
+          title="QC Makanan Matang"
+          description="Catat suhu inti (>= 60°C) dan kelayakan makanan dari produksi Selesai. Hasil Ditolak memblokir pembuatan distribusi."
           actions={
             <PrimaryButton
               disabled={completedProds.length === 0}
@@ -832,21 +1047,26 @@ export function AdminSppgView({
 
         <DataTable
           caption="Daftar pemeriksaan kualitas makanan matang"
-          headers={["Tanggal", "Kode Produksi", "Suhu Inti", "Hasil", "Status Kirim", "Pemeriksa", "Catatan"]}
+          headers={["Tanggal", "Kode Produksi", "Menu", "Suhu Inti", "Hasil", "Status Kirim", "Pemeriksa", "Catatan"]}
           isEmpty={qcMakananList.length === 0}
         >
           {qcMakananList.map((q) => {
             const prd = myProduksi.find((p) => p.id === q.produksi_id);
+            const menu = prd ? menuMap.get(prd.menu_id) : undefined;
+            const lowTemp = q.suhu_makanan !== null && q.suhu_makanan < 60;
             return (
               <tr key={q.id} className="hover:bg-[#FBFBFA]">
-                <td className="px-3.5 py-2.5 text-[#787774] whitespace-nowrap">{formatTanggal(q.tanggal_periksa)}</td>
+                <td className="px-3.5 py-2.5 text-[#6E6D68] whitespace-nowrap">{formatTanggal(q.tanggal_periksa)}</td>
                 <td className="px-3.5 py-2.5 font-medium whitespace-nowrap">{prd?.kode_produksi ?? q.produksi_id}</td>
-                <td className="px-3.5 py-2.5 tabular-nums font-medium">{q.suhu_makanan !== null ? `${q.suhu_makanan}°C` : "-"}</td>
+                <td className="px-3.5 py-2.5 text-[12px]">{menu?.nama ?? "-"}</td>
+                <td className={`px-3.5 py-2.5 tabular-nums font-semibold ${lowTemp ? "text-[#B91C1C]" : "text-[#15803D]"}`}>
+                  {q.suhu_makanan !== null ? `${q.suhu_makanan}°C` : "-"}
+                </td>
                 <td className="px-3.5 py-2.5"><StatusBadge status={q.hasil} /></td>
-                <td className="px-3.5 py-2.5 text-[12px] text-[#787774] whitespace-nowrap">
+                <td className="px-3.5 py-2.5 text-[12px] text-[#6E6D68] whitespace-nowrap">
                   {q.hasil === "Ditolak" ? "Distribusi Diblokir" : "Layak Dikirim"}
                 </td>
-                <td className="px-3.5 py-2.5 text-[#787774]">{q.pemeriksa}</td>
+                <td className="px-3.5 py-2.5 text-[#6E6D68]">{q.pemeriksa}</td>
                 <td className="px-3.5 py-2.5">{q.catatan}</td>
               </tr>
             );
@@ -857,17 +1077,16 @@ export function AdminSppgView({
           open={qcMakananModal}
           onClose={() => setQcMakananModal(false)}
           title="Catat QC Makanan Matang"
-          subtitle="Terhubung ke Produksi Selesai (detail_penerimaan_id: null). Hasil Ditolak memblokir distribusi."
+          subtitle="Terhubung ke Produksi Selesai (batch_id: null). Hasil Ditolak memblokir distribusi."
         >
           <QcMakananForm
             completedProds={completedProds}
-            dapurId={dapurId}
             defaultInspector={activeUser.nama}
             error={formError}
             onError={setFormError}
             onClose={() => setQcMakananModal(false)}
-            onSubmit={(nextFn) => {
-              onMutate(nextFn, "Hasil QC Makanan Matang tersimpan.");
+            onSubmit={async (payload) => {
+              await onAction("recordQC", payload, "Hasil QC Makanan Matang tersimpan.");
               setQcMakananModal(false);
             }}
           />
@@ -876,14 +1095,14 @@ export function AdminSppgView({
     );
   }
 
-  // --- DISTRIBUSI ---
   if (activeTab === "distribusi") {
     const completedProds = myProduksi.filter((p) => p.status === "Selesai");
     return (
       <div>
         <PageHeader
-          title={`Distribusi ke Sekolah — ${dapur.kode}`}
-          description="Syarat kirim: produksi berstatus Selesai, QC Makanan Matang berstatus Lolos, dan jumlah tidak melebihi porsi hasil produksi."
+          eyebrow={`Pengiriman • ${dapur.kode}`}
+          title="Distribusi ke Sekolah"
+          description="Syarat kirim: produksi berstatus Selesai, QC Makanan Matang Lolos, dan jumlah tidak melebihi sisa porsi hasil produksi."
           actions={
             <PrimaryButton
               disabled={completedProds.length === 0 || mySekolah.length === 0}
@@ -913,7 +1132,7 @@ export function AdminSppgView({
             return (
               <tr key={d.id} className="hover:bg-[#FBFBFA]">
                 <td className="px-3.5 py-2.5 font-medium whitespace-nowrap">{d.kode_distribusi}</td>
-                <td className="px-3.5 py-2.5 text-[#787774] whitespace-nowrap">
+                <td className="px-3.5 py-2.5 text-[#6E6D68] whitespace-nowrap">
                   {formatTanggal(d.tanggal_kirim)} • {d.waktu_kirim}
                 </td>
                 <td className="px-3.5 py-2.5 whitespace-nowrap">{prd?.kode_produksi ?? d.produksi_id}</td>
@@ -941,8 +1160,8 @@ export function AdminSppgView({
             error={formError}
             onError={setFormError}
             onClose={() => setDistModal(false)}
-            onSubmit={(nextFn) => {
-              onMutate(nextFn, "Pengiriman distribusi berhasil dibuat.");
+            onSubmit={async (payload) => {
+              await onAction("createDistribusi", payload, "Pengiriman distribusi berhasil dibuat.");
               setDistModal(false);
             }}
           />
@@ -951,11 +1170,11 @@ export function AdminSppgView({
     );
   }
 
-  // --- KELUHAN ---
   return (
     <div>
       <PageHeader
-        title={`Keluhan Sekolah — ${dapur.kode}`}
+        eyebrow={`Pengiriman • ${dapur.kode}`}
+        title="Keluhan Sekolah"
         description="Berikan tanggapan resmi dapur untuk laporan dari sekolah pengampu."
       />
 
@@ -967,19 +1186,19 @@ export function AdminSppgView({
         {myKeluhan.map((k) => (
           <tr key={k.id} className="hover:bg-[#FBFBFA] align-top">
             <td className="px-3.5 py-2.5 font-medium whitespace-nowrap">{k.kode_keluhan}</td>
-            <td className="px-3.5 py-2.5 text-[#787774] whitespace-nowrap">{formatTanggal(k.tanggal_lapor)}</td>
+            <td className="px-3.5 py-2.5 text-[#6E6D68] whitespace-nowrap">{formatTanggal(k.tanggal_lapor)}</td>
             <td className="px-3.5 py-2.5">{sekolahMap.get(k.sekolah_id)?.nama ?? k.sekolah_id}</td>
             <td className="px-3.5 py-2.5 max-w-md">
-              <div className="text-[11px] uppercase tracking-wide text-[#787774]">{k.kategori}</div>
+              <div className="text-[11px] uppercase tracking-wide text-[#6E6D68]">{k.kategori}</div>
               <div className="font-medium mt-0.5">{k.judul}</div>
-              <div className="text-[12px] text-[#787774] mt-0.5">{k.deskripsi}</div>
+              <div className="text-[12px] text-[#6E6D68] mt-0.5">{k.deskripsi}</div>
               {k.balasan_dapur ? (
                 <div className="mt-1.5 text-[12px] border-l-2 border-[#16A34A] pl-2">
                   Balasan Dapur: {k.balasan_dapur}
                 </div>
               ) : null}
               {k.catatan_eskalasi_pusat ? (
-                <div className="mt-1 text-[12px] border-l-2 border-[#37352F] pl-2 text-[#37352F]">
+                <div className="mt-1 text-[12px] border-l-2 border-[#1C1B18] pl-2 text-[#1C1B18]">
                   Eskalasi Pusat: {k.catatan_eskalasi_pusat}
                 </div>
               ) : null}
@@ -1006,11 +1225,8 @@ export function AdminSppgView({
             error={formError}
             onError={setFormError}
             onClose={() => setReplyModal({ open: false })}
-            onSubmit={(payload) => {
-              onMutate(
-                (cur) => repository.replyKeluhan(cur, payload),
-                "Balasan dapur tersimpan."
-              );
+            onSubmit={async (payload) => {
+              await onAction("replyKeluhan", payload, "Balasan dapur tersimpan.");
               setReplyModal({ open: false });
             }}
           />
@@ -1019,8 +1235,6 @@ export function AdminSppgView({
     </div>
   );
 }
-
-// --- SUB-FORM COMPONENTS ---
 
 function CreateMenuForm({
   error,
@@ -1036,7 +1250,7 @@ function CreateMenuForm({
     kategori_usia: JenjangSekolah;
     kalori_kkal: number;
     protein_g: number;
-  }) => void;
+  }) => Promise<void>;
 }) {
   const [nama, setNama] = useState("");
   const [jenjang, setJenjang] = useState<JenjangSekolah>("SD");
@@ -1046,10 +1260,10 @@ function CreateMenuForm({
   return (
     <form
       className="space-y-3"
-      onSubmit={(e) => {
+      onSubmit={async (e) => {
         e.preventDefault();
         try {
-          onSubmit({ nama, kategori_usia: jenjang, kalori_kkal: kalori, protein_g: protein });
+          await onSubmit({ nama, kategori_usia: jenjang, kalori_kkal: kalori, protein_g: protein });
         } catch (err) {
           onError(err instanceof Error ? err.message : "Gagal menambah menu.");
         }
@@ -1105,7 +1319,7 @@ function AddResepForm({
   error: string | null;
   onError: (m: string | null) => void;
   onClose: () => void;
-  onSubmit: (payload: { menu_id: string; bahan_id: string; jumlah_per_porsi: number }) => void;
+  onSubmit: (payload: { menu_id: string; bahan_id: string; jumlah_per_porsi: number }) => Promise<void>;
 }) {
   const existingBahanIds = new Set(
     db.resep.filter((r) => r.menu_id === menuId).map((r) => r.bahan_id)
@@ -1118,10 +1332,10 @@ function AddResepForm({
   return (
     <form
       className="space-y-3"
-      onSubmit={(e) => {
+      onSubmit={async (e) => {
         e.preventDefault();
         try {
-          onSubmit({ menu_id: menuId, bahan_id: bahanId, jumlah_per_porsi: jumlah });
+          await onSubmit({ menu_id: menuId, bahan_id: bahanId, jumlah_per_porsi: jumlah });
         } catch (err) {
           onError(err instanceof Error ? err.message : "Gagal menambah bahan resep.");
         }
@@ -1173,20 +1387,16 @@ function AddResepForm({
 
 function CreatePengadaanForm({
   db,
-  dapurId,
-  userId,
   error,
   onError,
   onClose,
   onSubmit,
 }: {
   db: GizoraDatabase;
-  dapurId: string;
-  userId: string;
   error: string | null;
   onError: (m: string | null) => void;
   onClose: () => void;
-  onSubmit: (fn: (cur: GizoraDatabase) => GizoraDatabase) => void;
+  onSubmit: (payload: Record<string, unknown>) => Promise<void>;
 }) {
   const activePemasok = db.pemasok.filter((p) => p.status === "Aktif");
   const [pemasokId, setPemasokId] = useState(activePemasok[0]?.id ?? "");
@@ -1208,19 +1418,15 @@ function CreatePengadaanForm({
   return (
     <form
       className="space-y-4"
-      onSubmit={(e) => {
+      onSubmit={async (e) => {
         e.preventDefault();
         try {
-          onSubmit((cur) =>
-            repository.createPengadaan(cur, {
-              dapur_id: dapurId,
-              pemasok_id: pemasokId,
-              tanggal_pengadaan: DEMO_TODAY,
-              catatan_pengajuan: catatan,
-              created_by: userId,
-              items: lines,
-            })
-          );
+          await onSubmit({
+            pemasok_id: pemasokId,
+            tanggal_pengadaan: DEMO_TODAY,
+            catatan_pengajuan: catatan,
+            items: lines,
+          });
         } catch (err) {
           onError(err instanceof Error ? err.message : "Gagal membuat pengadaan.");
         }
@@ -1244,7 +1450,7 @@ function CreatePengadaanForm({
 
       <div className="space-y-2">
         <div className="flex items-center justify-between">
-          <span className="text-[12px] font-medium text-[#37352F]">Daftar Bahan Makanan</span>
+          <span className="text-[12px] font-medium text-[#1C1B18]">Daftar Bahan Makanan</span>
           <SecondaryButton
             type="button"
             onClick={() => {
@@ -1268,7 +1474,7 @@ function CreatePengadaanForm({
         </div>
 
         {lines.map((line, idx) => (
-          <div key={idx} className="grid grid-cols-12 gap-2 items-end rounded border border-[#E6E5E0] bg-[#FBFBFA] p-2.5">
+          <div key={idx} className="grid grid-cols-12 gap-2 items-end rounded border border-[#E4E3DD] bg-[#FBFBFA] p-2.5">
             <div className="col-span-12 sm:col-span-5">
               <label htmlFor={`po-bhn-${idx}`} className={labelClass}>Bahan</label>
               <Select
@@ -1348,9 +1554,9 @@ function CreatePengadaanForm({
         />
       </div>
 
-      <div className="rounded border border-[#E6E5E0] bg-[#F6F6F4] p-3 flex flex-wrap items-center justify-between gap-2 text-[13px]">
+      <div className="rounded border border-[#E4E3DD] bg-[#F7F7F5] p-3 flex flex-wrap items-center justify-between gap-2 text-[13px]">
         <div>
-          <span className="text-[#787774]">Total Otomatis: </span>
+          <span className="text-[#6E6D68]">Total Otomatis: </span>
           <span className="font-semibold tabular-nums">{formatRupiah(totalBiaya)}</span>
         </div>
         <StatusBadge status={needsApproval ? "Menunggu Persetujuan" : "Dipesan"} />
@@ -1367,7 +1573,6 @@ function CreatePengadaanForm({
 function PenerimaanForm({
   db,
   dapurId,
-  receiverName,
   error,
   onError,
   onClose,
@@ -1375,11 +1580,10 @@ function PenerimaanForm({
 }: {
   db: GizoraDatabase;
   dapurId: string;
-  receiverName: string;
   error: string | null;
   onError: (m: string | null) => void;
   onClose: () => void;
-  onSubmit: (fn: (cur: GizoraDatabase) => GizoraDatabase) => void;
+  onSubmit: (payload: Record<string, unknown>) => Promise<void>;
 }) {
   const eligiblePos = db.pengadaan.filter(
     (p) => p.dapur_id === dapurId && (p.status === "Dipesan" || p.status === "Sebagian Diterima")
@@ -1411,7 +1615,7 @@ function PenerimaanForm({
   return (
     <form
       className="space-y-4"
-      onSubmit={(e) => {
+      onSubmit={async (e) => {
         e.preventDefault();
         try {
           const items = poDetails.map((d) => {
@@ -1430,17 +1634,13 @@ function PenerimaanForm({
               catatan: state.catatan,
             };
           });
-          onSubmit((cur) =>
-            repository.recordPenerimaanBahan(cur, {
-              pengadaan_id: selectedPoId,
-              dapur_id: dapurId,
-              tanggal_terima: DEMO_TODAY,
-              nomor_surat_jalan: suratJalan,
-              diterima_oleh: receiverName,
-              catatan,
-              items,
-            })
-          );
+          await onSubmit({
+            pengadaan_id: selectedPoId,
+            tanggal_terima: DEMO_TODAY,
+            nomor_surat_jalan: suratJalan,
+            catatan,
+            items,
+          });
         } catch (err) {
           onError(err instanceof Error ? err.message : "Gagal mencatat penerimaan.");
         }
@@ -1478,10 +1678,10 @@ function PenerimaanForm({
             catatan: "",
           };
           return (
-            <div key={d.id} className="rounded border border-[#E6E5E0] bg-[#FBFBFA] p-3 space-y-2">
+            <div key={d.id} className="rounded border border-[#E4E3DD] bg-[#FBFBFA] p-3 space-y-2">
               <div className="flex items-center justify-between text-[13px]">
                 <span className="font-medium">{b?.nama ?? d.bahan_id}</span>
-                <span className="text-[12px] text-[#787774] tabular-nums">
+                <span className="text-[12px] text-[#6E6D68] tabular-nums">
                   Sisa pesanan: {formatAngka(sisa)} {b?.satuan}
                 </span>
               </div>
@@ -1558,8 +1758,7 @@ function PenerimaanForm({
 function QcBahanForm({
   db,
   myPenerimaan,
-  myDetailPenerimaan,
-  dapurId,
+  receivedBatches,
   defaultInspector,
   error,
   onError,
@@ -1568,16 +1767,15 @@ function QcBahanForm({
 }: {
   db: GizoraDatabase;
   myPenerimaan: GizoraDatabase["penerimaan_bahan"];
-  myDetailPenerimaan: GizoraDatabase["detail_penerimaan"];
-  dapurId: string;
+  receivedBatches: GizoraDatabase["batch_persediaan"];
   defaultInspector: string;
   error: string | null;
   onError: (m: string | null) => void;
   onClose: () => void;
-  onSubmit: (fn: (cur: GizoraDatabase) => GizoraDatabase) => void;
+  onSubmit: (payload: Record<string, unknown>) => Promise<void>;
 }) {
   const bahanMap = new Map(db.bahan_makanan.map((b) => [b.id, b]));
-  const [detailId, setDetailId] = useState(myDetailPenerimaan[0]?.id ?? "");
+  const [batchId, setBatchId] = useState(receivedBatches[0]?.id ?? "");
   const [hasil, setHasil] = useState<HasilQCBahan>("Lolos");
   const [pemeriksa, setPemeriksa] = useState(defaultInspector);
   const [catatan, setCatatan] = useState("");
@@ -1585,22 +1783,19 @@ function QcBahanForm({
   return (
     <form
       className="space-y-3"
-      onSubmit={(e) => {
+      onSubmit={async (e) => {
         e.preventDefault();
         try {
-          onSubmit((cur) =>
-            repository.recordQC(cur, {
-              dapur_id: dapurId,
-              jenis: "Bahan Baku",
-              detail_penerimaan_id: detailId,
-              produksi_id: null,
-              suhu_makanan: null,
-              hasil,
-              catatan,
-              pemeriksa,
-              tanggal_periksa: DEMO_TODAY,
-            })
-          );
+          await onSubmit({
+            jenis: "Bahan Baku",
+            batch_id: batchId,
+            produksi_id: null,
+            suhu_makanan: null,
+            hasil,
+            catatan,
+            pemeriksa,
+            tanggal_periksa: DEMO_TODAY,
+          });
         } catch (err) {
           onError(err instanceof Error ? err.message : "Gagal menyimpan QC.");
         }
@@ -1608,18 +1803,18 @@ function QcBahanForm({
     >
       {error ? <AlertBanner message={error} /> : null}
       <div>
-        <label htmlFor="qcb-dpn" className={labelClass}>Item Penerimaan</label>
+        <label htmlFor="qcb-dpn" className={labelClass}>Batch Penerimaan</label>
         <Select
           id="qcb-dpn"
-          value={detailId}
-          onChange={setDetailId}
-          options={myDetailPenerimaan.map((dp) => {
-            const hdr = myPenerimaan.find((h) => h.id === dp.penerimaan_id);
-            const bhn = bahanMap.get(dp.bahan_id);
+          value={batchId}
+          onChange={setBatchId}
+          options={receivedBatches.map((bt) => {
+            const hdr = myPenerimaan.find((h) => h.id === bt.penerimaan_id);
+            const bhn = bahanMap.get(bt.bahan_id);
             return {
-              value: dp.id,
-              label: `${hdr?.nomor_surat_jalan ?? "-"} — ${bhn?.nama ?? dp.bahan_id}`,
-              hint: `${dp.jumlah_diterima} ${bhn?.satuan ?? ""}`,
+              value: bt.id,
+              label: `${bt.kode_batch} — ${bhn?.nama ?? bt.bahan_id}`,
+              hint: `${hdr?.nomor_surat_jalan ?? "-"} (${bt.jumlah_diterima} ${bhn?.satuan ?? ""})`,
             };
           })}
         />
@@ -1658,7 +1853,6 @@ function QcBahanForm({
 
 function QcMakananForm({
   completedProds,
-  dapurId,
   defaultInspector,
   error,
   onError,
@@ -1666,12 +1860,11 @@ function QcMakananForm({
   onSubmit,
 }: {
   completedProds: GizoraDatabase["produksi"];
-  dapurId: string;
   defaultInspector: string;
   error: string | null;
   onError: (m: string | null) => void;
   onClose: () => void;
-  onSubmit: (fn: (cur: GizoraDatabase) => GizoraDatabase) => void;
+  onSubmit: (payload: Record<string, unknown>) => Promise<void>;
 }) {
   const [produksiId, setProduksiId] = useState(completedProds[0]?.id ?? "");
   const [suhu, setSuhu] = useState(68.0);
@@ -1682,22 +1875,19 @@ function QcMakananForm({
   return (
     <form
       className="space-y-3"
-      onSubmit={(e) => {
+      onSubmit={async (e) => {
         e.preventDefault();
         try {
-          onSubmit((cur) =>
-            repository.recordQC(cur, {
-              dapur_id: dapurId,
-              jenis: "Makanan Matang",
-              detail_penerimaan_id: null,
-              produksi_id: produksiId,
-              suhu_makanan: suhu,
-              hasil,
-              catatan,
-              pemeriksa,
-              tanggal_periksa: DEMO_TODAY,
-            })
-          );
+          await onSubmit({
+            jenis: "Makanan Matang",
+            batch_id: null,
+            produksi_id: produksiId,
+            suhu_makanan: suhu,
+            hasil,
+            catatan,
+            pemeriksa,
+            tanggal_periksa: DEMO_TODAY,
+          });
         } catch (err) {
           onError(err instanceof Error ? err.message : "Gagal menyimpan QC Makanan.");
         }
@@ -1713,7 +1903,7 @@ function QcMakananForm({
           options={completedProds.map((p) => ({
             value: p.id,
             label: p.kode_produksi,
-            hint: `${formatAngka(p.total_porsi)} porsi`,
+            hint: `${formatAngka(p.jumlah_porsi)} porsi`,
           }))}
         />
       </div>
@@ -1755,7 +1945,6 @@ function QcMakananForm({
 function CreateProduksiForm({
   db,
   dapurId,
-  userId,
   error,
   onError,
   onClose,
@@ -1763,11 +1952,10 @@ function CreateProduksiForm({
 }: {
   db: GizoraDatabase;
   dapurId: string;
-  userId: string;
   error: string | null;
   onError: (m: string | null) => void;
   onClose: () => void;
-  onSubmit: (fn: (cur: GizoraDatabase) => GizoraDatabase) => void;
+  onSubmit: (payload: Record<string, unknown>) => Promise<void>;
 }) {
   const [tanggal, setTanggal] = useState(DEMO_TODAY);
   const [menuId, setMenuId] = useState(db.menu[0]?.id ?? "");
@@ -1777,7 +1965,7 @@ function CreateProduksiForm({
   const dapur = db.dapur.find((d) => d.id === dapurId);
   const used = db.produksi
     .filter((p) => p.dapur_id === dapurId && p.tanggal_produksi === tanggal)
-    .reduce((a, p) => a + p.total_porsi, 0);
+    .reduce((a, p) => a + p.jumlah_porsi, 0);
   const remainingCap = Math.max(0, (dapur?.kapasitas_porsi_harian ?? 0) - used);
   const overCapacity = porsi > remainingCap;
 
@@ -1790,25 +1978,22 @@ function CreateProduksiForm({
         db.persediaan.find((s) => s.dapur_id === dapurId && s.bahan_id === r.bahan_id)
           ?.stok_tersedia ?? 0;
       const b = bahanMap.get(r.bahan_id);
-      return { name: b?.nama ?? r.bahan_id, satuan: r.satuan, needed, avail };
+      return { name: b?.nama ?? r.bahan_id, satuan: b?.satuan ?? "", needed, avail };
     })
     .filter((x) => x.avail < x.needed);
 
   return (
     <form
       className="space-y-3"
-      onSubmit={(e) => {
+      onSubmit={async (e) => {
         e.preventDefault();
         try {
-          onSubmit((cur) =>
-            repository.createProduksi(cur, {
-              dapur_id: dapurId,
-              tanggal_produksi: tanggal,
-              catatan,
-              created_by: userId,
-              items: [{ menu_id: menuId, jumlah_porsi: porsi }],
-            })
-          );
+          await onSubmit({
+            menu_id: menuId,
+            tanggal_produksi: tanggal,
+            jumlah_porsi: porsi,
+            catatan,
+          });
         } catch (err) {
           onError(err instanceof Error ? err.message : "Gagal membuat jadwal produksi.");
         }
@@ -1816,7 +2001,7 @@ function CreateProduksiForm({
     >
       {error ? <AlertBanner message={error} /> : null}
       <InlineHint tone={overCapacity ? "warn" : "neutral"}>
-        Sisa kapasitas tanggal {formatTanggal(tanggal)}: <strong className="text-[#37352F]">{formatAngka(remainingCap)} porsi</strong>
+        Sisa kapasitas tanggal {formatTanggal(tanggal)}: <strong className="text-[#1C1B18]">{formatAngka(remainingCap)} porsi</strong>
         {overCapacity ? " — jumlah porsi melebihi batas harian dapur." : ""}
       </InlineHint>
 
@@ -1886,7 +2071,7 @@ function CreateDistribusiForm({
   error: string | null;
   onError: (m: string | null) => void;
   onClose: () => void;
-  onSubmit: (fn: (cur: GizoraDatabase) => GizoraDatabase) => void;
+  onSubmit: (payload: Record<string, unknown>) => Promise<void>;
 }) {
   const completedProds = db.produksi.filter((p) => p.dapur_id === dapurId && p.status === "Selesai");
   const [produksiId, setProduksiId] = useState(completedProds[0]?.id ?? "");
@@ -1896,11 +2081,11 @@ function CreateDistribusiForm({
   const [catatan, setCatatan] = useState("");
 
   const selectedProd = completedProds.find((p) => p.id === produksiId);
-  const latestQc = selectedProd ? repository.getLatestFoodQC(db, selectedProd.id) : undefined;
+  const latestQc = selectedProd ? getLatestFoodQC(db, selectedProd.id) : undefined;
   const sentAlready = db.distribusi
     .filter((d) => d.produksi_id === produksiId)
     .reduce((a, d) => a + d.jumlah_porsi_dikirim, 0);
-  const remaining = selectedProd ? Math.max(0, selectedProd.total_porsi - sentAlready) : 0;
+  const remaining = selectedProd ? Math.max(0, selectedProd.jumlah_porsi - sentAlready) : 0;
 
   const qcBlocked = !latestQc || latestQc.hasil !== "Lolos";
   const overRemaining = porsi > remaining;
@@ -1908,20 +2093,17 @@ function CreateDistribusiForm({
   return (
     <form
       className="space-y-3"
-      onSubmit={(e) => {
+      onSubmit={async (e) => {
         e.preventDefault();
         try {
-          onSubmit((cur) =>
-            repository.createDistribusi(cur, {
-              dapur_id: dapurId,
-              produksi_id: produksiId,
-              sekolah_id: sekolahId,
-              tanggal_kirim: DEMO_TODAY,
-              waktu_kirim: waktuKirim,
-              jumlah_porsi_dikirim: porsi,
-              catatan,
-            })
-          );
+          await onSubmit({
+            produksi_id: produksiId,
+            sekolah_id: sekolahId,
+            tanggal_kirim: DEMO_TODAY,
+            waktu_kirim: waktuKirim,
+            jumlah_porsi_dikirim: porsi,
+            catatan,
+          });
         } catch (err) {
           onError(err instanceof Error ? err.message : "Gagal membuat pengiriman.");
         }
@@ -1935,11 +2117,11 @@ function CreateDistribusiForm({
           value={produksiId}
           onChange={setProduksiId}
           options={completedProds.map((p) => {
-            const qc = repository.getLatestFoodQC(db, p.id);
+            const qc = getLatestFoodQC(db, p.id);
             const sent = db.distribusi
               .filter((d) => d.produksi_id === p.id)
               .reduce((a, d) => a + d.jumlah_porsi_dikirim, 0);
-            const rem = Math.max(0, p.total_porsi - sent);
+            const rem = Math.max(0, p.jumlah_porsi - sent);
             return {
               value: p.id,
               label: `${p.kode_produksi} — sisa ${rem} porsi`,
@@ -2012,7 +2194,7 @@ function ReplyKeluhanForm({
   error: string | null;
   onError: (m: string | null) => void;
   onClose: () => void;
-  onSubmit: (payload: { keluhan_id: string; balasan_dapur: string; status: StatusKeluhan }) => void;
+  onSubmit: (payload: { keluhan_id: string; balasan_dapur: string; status: StatusKeluhan }) => Promise<void>;
 }) {
   const [status, setStatus] = useState<StatusKeluhan>(
     keluhan.status === "Menunggu" ? "Diproses" : keluhan.status
@@ -2022,10 +2204,10 @@ function ReplyKeluhanForm({
   return (
     <form
       className="space-y-3"
-      onSubmit={(e) => {
+      onSubmit={async (e) => {
         e.preventDefault();
         try {
-          onSubmit({ keluhan_id: keluhan.id, balasan_dapur: balasan, status });
+          await onSubmit({ keluhan_id: keluhan.id, balasan_dapur: balasan, status });
         } catch (err) {
           onError(err instanceof Error ? err.message : "Gagal menyimpan balasan.");
         }

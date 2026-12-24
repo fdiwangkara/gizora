@@ -1,45 +1,43 @@
 @import "tailwindcss";
 
 :root {
+  --surface-canvas: #F7F7F5;
   --surface-primary: #FFFFFF;
   --surface-secondary: #FBFBFA;
-  --surface-muted: #F6F6F4;
-  --surface-hover: #EFEFED;
-  --border-subtle: #E6E5E0;
-  --text-muted: #787774;
-  --text-primary: #37352F;
+  --surface-muted: #F2F2EE;
+  --surface-hover: #ECECE7;
+  --border-subtle: #E4E3DD;
+  --text-muted: #6E6D68;
+  --text-primary: #1C1B18;
   --accent-primary: #16A34A;
   --accent-hover: #15803D;
-  --accent-tint: #F0FDF4;
+  --accent-tint: #ECFDF3;
 }
 
 @theme inline {
   --font-sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, sans-serif;
-  --color-background: var(--surface-primary);
+  --color-background: var(--surface-canvas);
   --color-foreground: var(--text-primary);
   --color-accent: var(--accent-primary);
 }
 
 html,
 body {
-  background-color: var(--surface-primary);
+  background-color: var(--surface-canvas);
   color: var(--text-primary);
   font-family: var(--font-inter), ui-sans-serif, system-ui, -apple-system, sans-serif;
   font-weight: 400;
 }
 
-/* Enforce maximum font weight of 600 across the entire app */
-h1, h2, h3, h4, h5, h6, th, strong, b {
+h1, h2, h3, th, strong, b {
   font-weight: 600;
 }
 
-/* Accessible high-contrast focus indicator using the single primary accent */
 :where(a, button, input, select, textarea, [tabindex]):focus-visible {
   outline: 2px solid var(--accent-primary);
   outline-offset: 2px;
 }
 
-/* Native <dialog> scroll containment & Notion-like backdrop */
 dialog:modal {
   overscroll-behavior: contain;
   margin: auto;
@@ -49,12 +47,11 @@ dialog:modal {
 }
 
 dialog::backdrop {
-  background: rgba(55, 53, 47, 0.22);
+  background: rgba(28, 27, 24, 0.28);
   overflow: hidden;
   overscroll-behavior: contain;
 }
 
-/* Visually hidden utility for accessible screen-reader context & skip links */
 .visually-hidden:where(:not(:focus-within, :active)) {
   position: absolute !important;
   clip-path: inset(50%) !important;
@@ -67,7 +64,6 @@ dialog::backdrop {
   white-space: nowrap !important;
 }
 
-/* Clean table container */
 .table-wrapper {
   overflow-x: auto;
   max-inline-size: 100%;

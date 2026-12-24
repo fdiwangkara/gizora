@@ -1,20 +1,19 @@
 "use client";
 
 import React, { useState } from "react";
-import { repository } from "@/lib/repository";
-import { DEMO_TODAY } from "@/lib/seed";
 import type { Distribusi, GizoraDatabase, KategoriKeluhan, User } from "@/lib/types";
 import { formatAngka, formatTanggal, nowTimeHm } from "@/lib/format";
 import {
   AlertBanner,
   DataTable,
   InlineHint,
+  MetricStrip,
   NotionModal,
   PageHeader,
   PrimaryButton,
+  ProgressMeter,
   SecondaryButton,
   SectionCard,
-  StatCard,
   StatusBadge,
   inputClass,
   labelClass,
@@ -27,7 +26,7 @@ interface Props {
   activeUser: User;
   activeTab: string;
   onNavigate: (tab: string) => void;
-  onMutate: (fn: (current: GizoraDatabase) => GizoraDatabase, successMsg?: string) => void;
+  onAction: (action: string, payload: Record<string, unknown>, successMsg?: string) => Promise<void>;
 }
 
 export function AdminSekolahView({
@@ -35,7 +34,7 @@ export function AdminSekolahView({
   activeUser,
   activeTab,
   onNavigate,
-  onMutate,
+  onAction,
 }: Props) {
   const sekolahId = activeUser.sekolah_id ?? "";
   const sekolah = db.sekolah.find((s) => s.id === sekolahId);
@@ -60,118 +59,207 @@ export function AdminSekolahView({
     (a, d) => a + (d.jumlah_porsi_diterima ?? 0),
     0
   );
+  const totalPorsiDikirim = myDistribusi.reduce(
+    (a, d) => a + d.jumlah_porsi_dikirim,
+    0
+  );
+  const confirmRate =
+    totalPorsiDikirim > 0 ? Math.round((totalPorsiDiterima / totalPorsiDikirim) * 100) : 0;
 
-  // --- DASHBOARD ---
   if (activeTab === "dashboard") {
     return (
       <div>
         <PageHeader
+          eyebrow={`NPSN ${sekolah.npsn} • Jenjang ${sekolah.jenjang}`}
           title={sekolah.nama}
-          description={`NPSN ${sekolah.npsn} • Jenjang ${sekolah.jenjang} • ${formatAngka(sekolah.jumlah_siswa)} siswa • Dipasok oleh ${dapur?.nama ?? "-"} (${dapur?.kode ?? "-"})`}
+          description={`Dipasok oleh ${dapur?.nama ?? "-"} (${dapur?.kode ?? "-"}) • ${formatAngka(sekolah.jumlah_siswa)} siswa sasaran`}
+          actions={
+            <SecondaryButton onClick={() => { setFormError(null); setKeluhanModal(true); }}>
+              <IconPlus className="w-3.5 h-3.5" />
+              <span>Laporkan Keluhan</span>
+            </SecondaryButton>
+          }
         />
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
-          <StatCard
-            label="Menunggu Konfirmasi"
-            value={pendingConfirm.length}
-            hint="Pengiriman berstatus Dikirim"
-            highlight={pendingConfirm.length > 0}
-          />
-          <StatCard
-            label="Total Porsi Diterima"
-            value={formatAngka(totalPorsiDiterima)}
-            hint={`Dari ${confirmedList.length} pengiriman selesai`}
-          />
-          <StatCard
-            label="Target Siswa Harian"
-            value={formatAngka(sekolah.jumlah_siswa)}
-            hint={`Jenjang ${sekolah.jenjang}`}
-          />
-          <StatCard
-            label="Keluhan Aktif"
-            value={myKeluhan.filter((k) => k.status !== "Selesai").length}
-            hint={`Total ${myKeluhan.length} laporan`}
-          />
-        </div>
+        <MetricStrip
+          items={[
+            {
+              label: "Menunggu Konfirmasi",
+              value: pendingConfirm.length,
+              tone: pendingConfirm.length > 0 ? "warn" : "default",
+              hint: "Pengiriman berstatus Dikirim",
+            },
+            {
+              label: "Total Porsi Diterima",
+              value: formatAngka(totalPorsiDiterima),
+              progress: confirmRate,
+              tone: "accent",
+              hint: `${confirmRate}% dari total ${formatAngka(totalPorsiDikirim)} porsi`,
+            },
+            {
+              label: "Target Siswa Harian",
+              value: formatAngka(sekolah.jumlah_siswa),
+              hint: `Jenjang ${sekolah.jenjang}`,
+            },
+            {
+              label: "Keluhan Aktif",
+              value: myKeluhan.filter((k) => k.status !== "Selesai").length,
+              tone: myKeluhan.some((k) => k.status !== "Selesai") ? "warn" : "default",
+              hint: `${myKeluhan.length} total laporan`,
+            },
+          ]}
+        />
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <SectionCard
-            title="Pengiriman Dalam Perjalanan"
-            subtitle="Konfirmasi saat armada tiba di sekolah"
-            actions={
-              <SecondaryButton onClick={() => onNavigate("konfirmasi")}>
-                Buka Konfirmasi
-              </SecondaryButton>
-            }
-          >
-            <DataTable
-              caption="Pengiriman menunggu konfirmasi sekolah"
-              headers={["Kode", "Tanggal & Kirim", "Dikirim", "Aksi"]}
-              isEmpty={pendingConfirm.length === 0}
-              emptyText="Tidak ada pengiriman yang menunggu konfirmasi."
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <div className="lg:col-span-7 space-y-5">
+            <SectionCard
+              title="Pengiriman Dalam Perjalanan"
+              subtitle="Konfirmasi begitu armada makanan tiba di sekolah"
+              noPadding
+              actions={
+                <SecondaryButton onClick={() => onNavigate("konfirmasi")}>
+                  Semua Antrean
+                </SecondaryButton>
+              }
             >
-              {pendingConfirm.map((d) => (
-                <tr key={d.id} className="hover:bg-[#FBFBFA]">
-                  <td className="px-3.5 py-2.5 font-medium whitespace-nowrap">{d.kode_distribusi}</td>
-                  <td className="px-3.5 py-2.5 text-[#787774] whitespace-nowrap">
-                    {formatTanggal(d.tanggal_kirim)} • {d.waktu_kirim}
-                  </td>
-                  <td className="px-3.5 py-2.5 tabular-nums font-medium whitespace-nowrap">
-                    {formatAngka(d.jumlah_porsi_dikirim)} porsi
-                  </td>
-                  <td className="px-3.5 py-2.5">
-                    <PrimaryButton
-                      onClick={() => {
-                        setFormError(null);
-                        setConfirmModal({ open: true, dist: d });
-                      }}
-                    >
-                      Konfirmasi
-                    </PrimaryButton>
-                  </td>
-                </tr>
-              ))}
-            </DataTable>
-          </SectionCard>
+              <DataTable
+                embedded
+                caption="Pengiriman menunggu konfirmasi sekolah"
+                headers={["Kode", "Tanggal & Kirim", "Dikirim", "Aksi"]}
+                isEmpty={pendingConfirm.length === 0}
+                emptyText="Tidak ada pengiriman yang menunggu konfirmasi."
+              >
+                {pendingConfirm.map((d) => (
+                  <tr key={d.id} className="hover:bg-[#FBFBFA]">
+                    <td className="px-3.5 py-2.5 font-medium whitespace-nowrap">{d.kode_distribusi}</td>
+                    <td className="px-3.5 py-2.5 text-[#6E6D68] whitespace-nowrap">
+                      {formatTanggal(d.tanggal_kirim)} • {d.waktu_kirim}
+                    </td>
+                    <td className="px-3.5 py-2.5 tabular-nums font-medium whitespace-nowrap">
+                      {formatAngka(d.jumlah_porsi_dikirim)} porsi
+                    </td>
+                    <td className="px-3.5 py-2.5">
+                      <PrimaryButton
+                        onClick={() => {
+                          setFormError(null);
+                          setConfirmModal({ open: true, dist: d });
+                        }}
+                      >
+                        Konfirmasi
+                      </PrimaryButton>
+                    </td>
+                  </tr>
+                ))}
+              </DataTable>
+            </SectionCard>
 
-          <SectionCard
-            title="Status Keluhan Sekolah"
-            subtitle="Pantauan tanggapan dapur SPPG &amp; eskalasi pusat"
-            actions={
-              <SecondaryButton onClick={() => onNavigate("keluhan")}>
-                Kelola Keluhan
-              </SecondaryButton>
-            }
-          >
-            <DataTable
-              caption="Keluhan sekolah"
-              headers={["Kode", "Kategori", "Judul", "Status"]}
-              isEmpty={myKeluhan.length === 0}
-              emptyText="Belum ada keluhan yang diajukan."
+            <SectionCard
+              title="Riwayat Penerimaan Terbaru"
+              subtitle="Pengiriman yang sudah ditandatangani sekolah"
+              noPadding
+              actions={
+                <SecondaryButton onClick={() => onNavigate("riwayat")}>
+                  Lihat Riwayat
+                </SecondaryButton>
+              }
             >
-              {myKeluhan.slice(0, 5).map((k) => (
-                <tr key={k.id} className="hover:bg-[#FBFBFA]">
-                  <td className="px-3.5 py-2.5 font-medium whitespace-nowrap">{k.kode_keluhan}</td>
-                  <td className="px-3.5 py-2.5 text-[#787774] whitespace-nowrap">{k.kategori}</td>
-                  <td className="px-3.5 py-2.5">{k.judul}</td>
-                  <td className="px-3.5 py-2.5"><StatusBadge status={k.status} /></td>
-                </tr>
-              ))}
-            </DataTable>
-          </SectionCard>
+              <DataTable
+                embedded
+                caption="Riwayat penerimaan terbaru"
+                headers={["Kode", "Tanggal", "Jam Tiba", "Diterima", "Penerima"]}
+                isEmpty={confirmedList.length === 0}
+                emptyText="Belum ada riwayat penerimaan."
+              >
+                {confirmedList.slice(0, 4).map((d) => (
+                  <tr key={d.id} className="hover:bg-[#FBFBFA]">
+                    <td className="px-3.5 py-2.5 font-medium whitespace-nowrap">{d.kode_distribusi}</td>
+                    <td className="px-3.5 py-2.5 text-[#6E6D68] whitespace-nowrap">{formatTanggal(d.tanggal_kirim)}</td>
+                    <td className="px-3.5 py-2.5 tabular-nums">{d.waktu_tiba ?? "-"}</td>
+                    <td className="px-3.5 py-2.5 tabular-nums font-medium">{formatAngka(d.jumlah_porsi_diterima ?? 0)}</td>
+                    <td className="px-3.5 py-2.5 text-[#6E6D68]">{d.penerima_sekolah ?? "-"}</td>
+                  </tr>
+                ))}
+              </DataTable>
+            </SectionCard>
+          </div>
+
+          <div className="lg:col-span-5 space-y-5">
+            <SectionCard
+              title="Unit Dapur Pengampu"
+              subtitle="Informasi pemasok harian sekolah"
+            >
+              {dapur ? (
+                <div className="space-y-3 text-[13px]">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[#6E6D68]">Nama Dapur</span>
+                    <span className="font-medium text-right">{dapur.nama} ({dapur.kode})</span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[#6E6D68]">Wilayah</span>
+                    <span className="text-right">{dapur.wilayah}</span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[#6E6D68]">Penanggung Jawab</span>
+                    <span className="text-right">{dapur.penanggung_jawab}</span>
+                  </div>
+                  <div className="pt-2 border-t border-[#E4E3DD] space-y-1.5">
+                    <div className="flex justify-between text-[12px]">
+                      <span className="text-[#6E6D68]">Porsi Terkonfirmasi</span>
+                      <span className="tabular-nums font-medium">{confirmRate}%</span>
+                    </div>
+                    <ProgressMeter value={totalPorsiDiterima} max={totalPorsiDikirim || 1} tone="accent" />
+                  </div>
+                </div>
+              ) : (
+                <p className="text-[13px] text-[#6E6D68]">Dapur belum ditentukan.</p>
+              )}
+            </SectionCard>
+
+            <SectionCard
+              title="Status Keluhan Sekolah"
+              subtitle="Tanggapan dapur &amp; catatan pusat"
+              actions={
+                <SecondaryButton onClick={() => onNavigate("keluhan")}>
+                  Semua Keluhan
+                </SecondaryButton>
+              }
+            >
+              <div className="space-y-2.5">
+                {myKeluhan.length === 0 ? (
+                  <p className="text-[13px] text-[#6E6D68]">Belum ada keluhan diajukan.</p>
+                ) : (
+                  myKeluhan.slice(0, 4).map((k) => (
+                    <div key={k.id} className="rounded border border-[#E4E3DD] bg-[#FBFBFA] px-3 py-2.5 text-[12px]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium text-[#1C1B18]">{k.kode_keluhan} • {k.kategori}</span>
+                        <StatusBadge status={k.status} />
+                      </div>
+                      <p className="mt-1 text-[#1C1B18]">{k.judul}</p>
+                      {k.balasan_dapur ? (
+                        <p className="mt-1 text-[#15803D] border-l-2 border-[#16A34A] pl-2">
+                          {k.balasan_dapur}
+                        </p>
+                      ) : null}
+                    </div>
+                  ))
+                )}
+              </div>
+            </SectionCard>
+          </div>
         </div>
 
         {renderConfirmModal()}
+        {renderKeluhanModal()}
       </div>
     );
   }
 
-  // --- PENGIRIMAN ---
   if (activeTab === "pengiriman") {
     return (
       <div>
         <PageHeader
-          title={`Pengiriman Makanan — ${sekolah.nama}`}
+          eyebrow={`Penerimaan • ${sekolah.nama}`}
+          title="Pengiriman Makanan"
           description={`Daftar pengiriman dari ${dapur?.nama ?? "Dapur SPPG"} (${dapur?.kode ?? "-"}) ke sekolah ini.`}
         />
 
@@ -183,7 +271,7 @@ export function AdminSekolahView({
           {myDistribusi.map((d) => (
             <tr key={d.id} className="hover:bg-[#FBFBFA]">
               <td className="px-3.5 py-2.5 font-medium whitespace-nowrap">{d.kode_distribusi}</td>
-              <td className="px-3.5 py-2.5 text-[#787774] whitespace-nowrap">{formatTanggal(d.tanggal_kirim)}</td>
+              <td className="px-3.5 py-2.5 text-[#6E6D68] whitespace-nowrap">{formatTanggal(d.tanggal_kirim)}</td>
               <td className="px-3.5 py-2.5 tabular-nums">{d.waktu_kirim}</td>
               <td className="px-3.5 py-2.5 tabular-nums">{d.waktu_tiba ?? "—"}</td>
               <td className="px-3.5 py-2.5 tabular-nums">{formatAngka(d.jumlah_porsi_dikirim)}</td>
@@ -202,7 +290,7 @@ export function AdminSekolahView({
                     Konfirmasi
                   </PrimaryButton>
                 ) : (
-                  <span className="text-[12px] text-[#787774]">Selesai</span>
+                  <span className="text-[12px] text-[#6E6D68]">Selesai</span>
                 )}
               </td>
             </tr>
@@ -214,11 +302,11 @@ export function AdminSekolahView({
     );
   }
 
-  // --- KONFIRMASI PENERIMAAN ---
   if (activeTab === "konfirmasi") {
     return (
       <div>
         <PageHeader
+          eyebrow={`Penerimaan • ${sekolah.nama}`}
           title="Konfirmasi Penerimaan"
           description="Isi waktu tiba dan jumlah porsi aktual yang diterima di sekolah untuk menyelesaikan pengiriman."
         />
@@ -240,10 +328,10 @@ export function AdminSekolahView({
           {pendingConfirm.map((d) => (
             <tr key={d.id} className="hover:bg-[#FBFBFA]">
               <td className="px-3.5 py-2.5 font-medium whitespace-nowrap">{d.kode_distribusi}</td>
-              <td className="px-3.5 py-2.5 text-[#787774] whitespace-nowrap">{formatTanggal(d.tanggal_kirim)}</td>
+              <td className="px-3.5 py-2.5 text-[#6E6D68] whitespace-nowrap">{formatTanggal(d.tanggal_kirim)}</td>
               <td className="px-3.5 py-2.5 tabular-nums">{d.waktu_kirim}</td>
               <td className="px-3.5 py-2.5 tabular-nums font-medium whitespace-nowrap">{formatAngka(d.jumlah_porsi_dikirim)} porsi</td>
-              <td className="px-3.5 py-2.5 text-[#787774]">{d.catatan || "—"}</td>
+              <td className="px-3.5 py-2.5 text-[#6E6D68]">{d.catatan || "—"}</td>
               <td className="px-3.5 py-2.5"><StatusBadge status={d.status} /></td>
               <td className="px-3.5 py-2.5">
                 <PrimaryButton
@@ -264,12 +352,12 @@ export function AdminSekolahView({
     );
   }
 
-  // --- KELUHAN ---
   if (activeTab === "keluhan") {
     return (
       <div>
         <PageHeader
-          title={`Keluhan Sekolah — ${sekolah.nama}`}
+          eyebrow={`Layanan • ${sekolah.nama}`}
+          title="Keluhan Sekolah"
           description={`Ajukan kendala kualitas, keterlambatan, atau jumlah porsi ke ${dapur?.nama ?? "Dapur SPPG"}.`}
           actions={
             <PrimaryButton onClick={() => { setFormError(null); setKeluhanModal(true); }}>
@@ -287,18 +375,18 @@ export function AdminSekolahView({
           {myKeluhan.map((k) => (
             <tr key={k.id} className="hover:bg-[#FBFBFA] align-top">
               <td className="px-3.5 py-2.5 font-medium whitespace-nowrap">{k.kode_keluhan}</td>
-              <td className="px-3.5 py-2.5 text-[#787774] whitespace-nowrap">{formatTanggal(k.tanggal_lapor)}</td>
+              <td className="px-3.5 py-2.5 text-[#6E6D68] whitespace-nowrap">{formatTanggal(k.tanggal_lapor)}</td>
               <td className="px-3.5 py-2.5 whitespace-nowrap">{k.kategori}</td>
               <td className="px-3.5 py-2.5 max-w-md">
                 <div className="font-medium">{k.judul}</div>
-                <div className="text-[12px] text-[#787774] mt-0.5">{k.deskripsi}</div>
+                <div className="text-[12px] text-[#6E6D68] mt-0.5">{k.deskripsi}</div>
                 {k.balasan_dapur ? (
                   <div className="mt-1.5 text-[12px] border-l-2 border-[#16A34A] pl-2">
                     Dapur: {k.balasan_dapur}
                   </div>
                 ) : null}
                 {k.catatan_eskalasi_pusat ? (
-                  <div className="mt-1 text-[12px] border-l-2 border-[#37352F] pl-2">
+                  <div className="mt-1 text-[12px] border-l-2 border-[#1C1B18] pl-2">
                     Pusat: {k.catatan_eskalasi_pusat}
                   </div>
                 ) : null}
@@ -308,40 +396,15 @@ export function AdminSekolahView({
           ))}
         </DataTable>
 
-        <NotionModal
-          open={keluhanModal}
-          onClose={() => setKeluhanModal(false)}
-          title="Laporkan Keluhan Baru"
-          subtitle={`Ditujukan ke ${dapur?.nama ?? "Dapur SPPG"}`}
-        >
-          <CreateKeluhanForm
-            myDistribusi={myDistribusi}
-            error={formError}
-            onError={setFormError}
-            onClose={() => setKeluhanModal(false)}
-            onSubmit={(payload) => {
-              onMutate(
-                (cur) =>
-                  repository.createKeluhan(cur, {
-                    sekolah_id: sekolah.id,
-                    dapur_id: sekolah.dapur_id,
-                    ...payload,
-                    tanggal_lapor: DEMO_TODAY,
-                  }),
-                "Keluhan berhasil dikirim ke dapur SPPG."
-              );
-              setKeluhanModal(false);
-            }}
-          />
-        </NotionModal>
+        {renderKeluhanModal()}
       </div>
     );
   }
 
-  // --- RIWAYAT ---
   return (
     <div>
       <PageHeader
+        eyebrow={`Layanan • ${sekolah.nama}`}
         title="Riwayat Penerimaan"
         description={`Rekam jejak seluruh pengiriman yang telah diterima oleh ${sekolah.nama}.`}
       />
@@ -355,17 +418,43 @@ export function AdminSekolahView({
         {confirmedList.map((d) => (
           <tr key={d.id} className="hover:bg-[#FBFBFA]">
             <td className="px-3.5 py-2.5 font-medium whitespace-nowrap">{d.kode_distribusi}</td>
-            <td className="px-3.5 py-2.5 text-[#787774] whitespace-nowrap">{formatTanggal(d.tanggal_kirim)}</td>
+            <td className="px-3.5 py-2.5 text-[#6E6D68] whitespace-nowrap">{formatTanggal(d.tanggal_kirim)}</td>
             <td className="px-3.5 py-2.5 tabular-nums whitespace-nowrap">{d.waktu_kirim} / {d.waktu_tiba ?? "-"}</td>
             <td className="px-3.5 py-2.5 tabular-nums">{formatAngka(d.jumlah_porsi_dikirim)}</td>
             <td className="px-3.5 py-2.5 tabular-nums font-medium">{formatAngka(d.jumlah_porsi_diterima ?? 0)}</td>
             <td className="px-3.5 py-2.5">{d.penerima_sekolah ?? "—"}</td>
-            <td className="px-3.5 py-2.5 text-[#787774]">{d.catatan || "—"}</td>
+            <td className="px-3.5 py-2.5 text-[#6E6D68]">{d.catatan || "—"}</td>
           </tr>
         ))}
       </DataTable>
     </div>
   );
+
+  function renderKeluhanModal() {
+    return (
+      <NotionModal
+        open={keluhanModal}
+        onClose={() => setKeluhanModal(false)}
+        title="Laporkan Keluhan Baru"
+        subtitle={`Ditujukan ke ${dapur?.nama ?? "Dapur SPPG"}`}
+      >
+        <CreateKeluhanForm
+          myDistribusi={myDistribusi}
+          error={formError}
+          onError={setFormError}
+          onClose={() => setKeluhanModal(false)}
+          onSubmit={async (payload) => {
+            await onAction(
+              "createKeluhan",
+              payload,
+              "Keluhan berhasil dikirim ke dapur SPPG."
+            );
+            setKeluhanModal(false);
+          }}
+        />
+      </NotionModal>
+    );
+  }
 
   function renderConfirmModal() {
     const dist = confirmModal.dist;
@@ -384,19 +473,19 @@ export function AdminSekolahView({
         {dist ? (
           <form
             className="space-y-3"
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
               const fd = new FormData(e.currentTarget);
               try {
-                onMutate(
-                  (cur) =>
-                    repository.confirmDistribusi(cur, {
-                      distribusi_id: dist.id,
-                      waktu_tiba: String(fd.get("waktu_tiba") ?? ""),
-                      jumlah_porsi_diterima: Number(fd.get("jumlah_porsi_diterima") ?? 0),
-                      penerima_sekolah: String(fd.get("penerima_sekolah") ?? ""),
-                      catatan: String(fd.get("catatan") ?? ""),
-                    }),
+                await onAction(
+                  "confirmDistribusi",
+                  {
+                    distribusi_id: dist.id,
+                    waktu_tiba: String(fd.get("waktu_tiba") ?? ""),
+                    jumlah_porsi_diterima: Number(fd.get("jumlah_porsi_diterima") ?? 0),
+                    penerima_sekolah: String(fd.get("penerima_sekolah") ?? ""),
+                    catatan: String(fd.get("catatan") ?? ""),
+                  },
                   `Pengiriman ${dist.kode_distribusi} dikonfirmasi Diterima.`
                 );
                 setConfirmModal({ open: false });
@@ -459,7 +548,7 @@ function CreateKeluhanForm({
     kategori: KategoriKeluhan;
     judul: string;
     deskripsi: string;
-  }) => void;
+  }) => Promise<void>;
 }) {
   const [kategori, setKategori] = useState<KategoriKeluhan>("Kualitas Makanan");
   const [distribusiId, setDistribusiId] = useState("");
@@ -469,10 +558,10 @@ function CreateKeluhanForm({
   return (
     <form
       className="space-y-3"
-      onSubmit={(e) => {
+      onSubmit={async (e) => {
         e.preventDefault();
         try {
-          onSubmit({
+          await onSubmit({
             distribusi_id: distribusiId || null,
             kategori,
             judul,

@@ -1,37 +1,54 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# GIZORA — Sistem Produksi & Distribusi Makan Sekolah
 
-## Getting Started
+Aplikasi web manajemen operasional program Makan Bergizi Gratis (MBG) sekolah menggunakan **Next.js (App Router)**, **TypeScript**, **Tailwind CSS**, dan **PostgreSQL**.
 
-First, run the development server:
+## Fitur Utama & Peran
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+1. **Admin Pusat (`admin_pusat`)**
+   - Ringkasan nasional SPPG, sekolah, porsi terkirim vs diterima, stok kritis, temuan QC, dan keluhan eskalasi.
+   - Manajemen Data Master (`dapur`, `sekolah`, `pemasok`, `bahan_makanan`) dan Manajemen Akun Pengguna.
+   - Persetujuan pengadaan (PO di atas Rp 5.000.000), evaluasi kinerja SPPG, eskalasi keluhan, serta laporan periodik + ekspor CSV.
+2. **Admin SPPG (`admin_sppg`)**
+   - Cakupan per dapur (`dapur_id`): peringatan stok rendah & batch mendekati kedaluwarsa (FEFO).
+   - Menu & Resep (unik `menu_id` + `bahan_id`), Gudang & Batch, Pengadaan (blokir pemasok `Nonaktif`), Penerimaan & QC Bahan Baku, Produksi (validasi `kapasitas_porsi_harian` & pemotongan stok FEFO), QC Makanan Matang (blokir distribusi jika `Ditolak`), Distribusi, dan tanggapan Keluhan.
+3. **Admin Sekolah (`admin_sekolah`)**
+   - Cakupan per sekolah (`sekolah_id`): pantauan pengiriman masuk, Konfirmasi Penerimaan (`waktu_tiba` & `jumlah_porsi_diterima`), pengajuan Keluhan, dan Riwayat penerimaan.
+
+---
+
+## Menjalankan Secara Lokal
+
+### 1. Konfigurasi Database PostgreSQL
+Pastikan PostgreSQL berjalan (misalnya di `localhost:5432`) dan buat file `.env.local`:
+
+```env
+DATABASE_URL="postgresql://postgres:admin@localhost:5432/gizora"
+SESSION_SECRET="gizora-local-dev-secret-2026"
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+> Catatan: Saat aplikasi dijalankan dan permintaan pertama masuk ke `/api/auth/login` atau `/api/gizora`, `ensureDbReady()` di `src/lib/db-init.ts` otomatis membuat database `gizora` (jika belum ada), seluruh 16 tabel, dan data seed awal apabila tabel `users` masih kosong.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+### 2. Jalankan Server Pengembangan
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```bash
+npm install
+npm run dev
+```
 
-## Learn More
+Buka `http://localhost:3000` (pengguna yang belum login otomatis diarahkan ke `/login`).
 
-To learn more about Next.js, take a look at the following resources:
+---
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Akun Uji Coba (PostgreSQL Seed)
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+Semua akun bawaan hasil seed menggunakan kata sandi yang sama:
 
-## Deploy on Vercel
+- **Kata Sandi Default:** `gizora123`
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
-# gizora
+| Peran | Nama | Email | Cakupan Unit |
+| :--- | :--- | :--- | :--- |
+| `admin_pusat` | Ratna Kusumawati | `ratna.pusat@gizora.id` | Nasional (Seluruh SPPG & Sekolah) |
+| `admin_sppg` | Ahmad Fauzi | `ahmad.tebet@gizora.id` | SPPG Tebet Timur (`SPPG-JKT-01`) |
+| `admin_sppg` | Nadia Rahmawati | `nadia.coblong@gizora.id` | SPPG Coblong (`SPPG-BDG-01`) |
+| `admin_sekolah` | Dedi Setiawan | `dedi@sdntebet01.sch.id` | SDN Tebet Timur 01 (`SD`) |
+| `admin_sekolah` | Rina Oktaviani | `rina@smpn15jkt.sch.id` | SMPN 15 Jakarta (`SMP`) |

@@ -68,7 +68,6 @@ export interface Resep {
   menu_id: string;
   bahan_id: string;
   jumlah_per_porsi: number;
-  satuan: string;
 }
 
 export interface Persediaan {
@@ -123,27 +122,19 @@ export interface PenerimaanBahan {
   catatan: string;
 }
 
-export interface DetailPenerimaan {
-  id: string;
-  penerimaan_id: string;
-  detail_pengadaan_id: string;
-  bahan_id: string;
-  jumlah_diterima: number;
-  jumlah_ditolak: number;
-  tanggal_kedaluwarsa: string;
-  catatan: string;
-}
-
 export interface BatchPersediaan {
   id: string;
+  penerimaan_id: string | null;
+  detail_pengadaan_id: string | null;
   dapur_id: string;
   bahan_id: string;
-  detail_penerimaan_id: string;
   kode_batch: string;
-  jumlah_awal: number;
+  jumlah_diterima: number;
+  jumlah_ditolak: number;
   jumlah_sisa: number;
   tanggal_masuk: string;
   tanggal_kedaluwarsa: string;
+  catatan: string;
 }
 
 export type StatusProduksi = "Dijadwalkan" | "Diproses" | "Selesai";
@@ -152,18 +143,12 @@ export interface Produksi {
   id: string;
   kode_produksi: string;
   dapur_id: string;
+  menu_id: string;
   tanggal_produksi: string;
+  jumlah_porsi: number;
   status: StatusProduksi;
-  total_porsi: number;
   catatan: string;
   created_by: string;
-}
-
-export interface DetailProduksi {
-  id: string;
-  produksi_id: string;
-  menu_id: string;
-  jumlah_porsi: number;
 }
 
 export type JenisQC = "Bahan Baku" | "Makanan Matang";
@@ -174,7 +159,7 @@ export interface PemeriksaanKualitas {
   id: string;
   dapur_id: string;
   jenis: JenisQC;
-  detail_penerimaan_id: string | null;
+  batch_id: string | null;
   produksi_id: string | null;
   suhu_makanan: number | null;
   hasil: HasilQCBahan | HasilQCMakanan;
@@ -238,10 +223,8 @@ export interface GizoraDatabase {
   pengadaan: Pengadaan[];
   detail_pengadaan: DetailPengadaan[];
   penerimaan_bahan: PenerimaanBahan[];
-  detail_penerimaan: DetailPenerimaan[];
   batch_persediaan: BatchPersediaan[];
   produksi: Produksi[];
-  detail_produksi: DetailProduksi[];
   pemeriksaan_kualitas: PemeriksaanKualitas[];
   distribusi: Distribusi[];
   keluhan: Keluhan[];

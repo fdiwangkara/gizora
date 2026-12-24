@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useState } from "react";
-import { repository } from "@/lib/repository";
 import {
   APPROVAL_THRESHOLD_IDR,
   type ActiveStatus,
@@ -22,12 +21,13 @@ import {
   AlertBanner,
   DataTable,
   InlineHint,
+  MetricStrip,
   NotionModal,
   PageHeader,
   PrimaryButton,
+  ProgressMeter,
   SecondaryButton,
   SectionCard,
-  StatCard,
   StatusBadge,
   inputClass,
   labelClass,
@@ -37,20 +37,19 @@ import { IconDownload, IconPlus } from "@/components/icons";
 
 interface Props {
   db: GizoraDatabase;
-  activeUser: User;
   activeTab: string;
   onNavigate: (tab: string) => void;
-  onMutate: (fn: (current: GizoraDatabase) => GizoraDatabase, successMsg?: string) => void;
+  onAction: (action: string, payload: Record<string, unknown>, successMsg?: string) => Promise<void>;
 }
 
 export function AdminPusatView({
   db,
-  activeUser,
   activeTab,
   onNavigate,
-  onMutate,
+  onAction,
 }: Props) {
   const [masterTab, setMasterTab] = useState<"dapur" | "sekolah" | "pemasok" | "bahan">("dapur");
+  const [masterSearch, setMasterSearch] = useState("");
   const [keluhanFilter, setKeluhanFilter] = useState<"all" | "escalated" | "open">("all");
   const [periodStart, setPeriodStart] = useState("2026-12-01");
   const [periodEnd, setPeriodEnd] = useState("2026-12-31");
@@ -77,171 +76,207 @@ export function AdminPusatView({
   const activeSekolahCount = db.sekolah.filter((s) => s.status === "Aktif").length;
   const totalDikirim = db.distribusi.reduce((a, d) => a + d.jumlah_porsi_dikirim, 0);
   const totalDiterima = db.distribusi.reduce((a, d) => a + (d.jumlah_porsi_diterima ?? 0), 0);
+  const fulfillmentPct = totalDikirim > 0 ? Math.round((totalDiterima / totalDikirim) * 100) : 0;
   const pendingApproval = db.pengadaan.filter((p) => p.status === "Menunggu Persetujuan");
   const criticalStocks = db.persediaan.filter((s) => s.stok_tersedia <= s.stok_minimum);
   const rejectedQC = db.pemeriksaan_kualitas.filter((q) => q.hasil === "Ditolak");
   const escalatedComplaints = db.keluhan.filter((k) => k.dieskalasi && k.status !== "Selesai");
 
-  // --- DASHBOARD ---
   if (activeTab === "dashboard") {
     return (
       <div>
         <PageHeader
-          title="Ringkasan Nasional"
-          description="Pantauan operasional seluruh SPPG, penerimaan sekolah, persetujuan pengadaan, mutu pangan, dan eskalasi keluhan."
+          eyebrow="Pusat Nasional"
+          title="Ringkasan Operasional"
+          description="Pantauan lintas dapur SPPG, konfirmasi sekolah, persetujuan pengadaan, mutu pangan, dan eskalasi keluhan."
         />
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
-          <StatCard label="SPPG &amp; Sekolah Aktif" value={`${activeDapurCount} / ${activeSekolahCount}`} hint="Dapur SPPG / Sekolah penerima" />
-          <StatCard
-            label="Porsi Dikirim vs Diterima"
-            value={`${formatAngka(totalDikirim)} / ${formatAngka(totalDiterima)}`}
-            hint={`${totalDikirim > 0 ? Math.round((totalDiterima / totalDikirim) * 100) : 0}% terkonfirmasi sekolah`}
-          />
-          <StatCard
-            label="Menunggu Persetujuan"
-            value={pendingApproval.length}
-            hint={`PO > ${formatRupiah(APPROVAL_THRESHOLD_IDR)}`}
-            highlight={pendingApproval.length > 0}
-          />
-          <StatCard
-            label="Stok Kritis &amp; Eskalasi"
-            value={`${criticalStocks.length} / ${escalatedComplaints.length}`}
-            hint="Stok minimum / Keluhan eskalasi"
-          />
-        </div>
+        <MetricStrip
+          items={[
+            {
+              label: "Unit Aktif (SPPG / Sekolah)",
+              value: `${activeDapurCount} / ${activeSekolahCount}`,
+              hint: `${formatAngka(db.sekolah.reduce((a, s) => a + s.jumlah_siswa, 0))} total siswa sasaran`,
+            },
+            {
+              label: "Porsi Diterima / Dikirim",
+              value: `${formatAngka(totalDiterima)} / ${formatAngka(totalDikirim)}`,
+              progress: fulfillmentPct,
+              tone: "accent",
+              hint: `${fulfillmentPct}% terkonfirmasi sekolah`,
+            },
+            {
+              label: "Persetujuan PO Menunggu",
+              value: pendingApproval.length,
+              tone: pendingApproval.length > 0 ? "warn" : "default",
+              hint: `Ambang batas > ${formatRupiah(APPROVAL_THRESHOLD_IDR)}`,
+            },
+            {
+              label: "Stok Kritis & QC Ditolak",
+              value: `${criticalStocks.length} / ${rejectedQC.length}`,
+              tone: criticalStocks.length + rejectedQC.length > 0 ? "critical" : "default",
+              hint: `${escalatedComplaints.length} keluhan eskalasi aktif`,
+            },
+          ]}
+        />
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-6">
-          <SectionCard
-            title="Persetujuan Pengadaan Menunggu"
-            subtitle="Pengajuan di atas batas persetujuan pusat"
-            actions={
-              <SecondaryButton onClick={() => onNavigate("persetujuan")}>
-                Kelola Semua
-              </SecondaryButton>
-            }
-          >
-            <DataTable
-              caption="Daftar pengadaan menunggu persetujuan"
-              headers={["No. PO", "Dapur", "Total Biaya", "Aksi"]}
-              isEmpty={pendingApproval.length === 0}
-              emptyText="Semua pengadaan di atas ambang batas sudah diputuskan."
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <div className="lg:col-span-7 space-y-5">
+            <SectionCard
+              title="Persetujuan Pengadaan Menunggu"
+              subtitle="Pengajuan di atas batas persetujuan pusat yang butuh keputusan"
+              noPadding
+              actions={
+                <SecondaryButton onClick={() => onNavigate("persetujuan")}>
+                  Semua PO
+                </SecondaryButton>
+              }
             >
-              {pendingApproval.map((po) => (
-                <tr key={po.id} className="hover:bg-[#FBFBFA]">
-                  <td className="px-3.5 py-2.5 font-medium whitespace-nowrap">{po.nomor_po}</td>
-                  <td className="px-3.5 py-2.5 text-[#787774]">
-                    {dapurMap.get(po.dapur_id)?.nama ?? po.dapur_id}
-                  </td>
-                  <td className="px-3.5 py-2.5 tabular-nums font-medium whitespace-nowrap">
-                    {formatRupiah(po.total_biaya)}
-                  </td>
-                  <td className="px-3.5 py-2.5">
-                    <SecondaryButton
-                      onClick={() => {
-                        setFormError(null);
-                        setApprovalNote("");
-                        setApprovalModal({ open: true, po });
-                      }}
-                    >
-                      Tinjau
-                    </SecondaryButton>
-                  </td>
-                </tr>
-              ))}
-            </DataTable>
-          </SectionCard>
-
-          <SectionCard
-            title="Stok Kritis Lintas SPPG"
-            subtitle="Bahan dengan stok tersedia <= batas minimum"
-          >
-            <DataTable
-              caption="Daftar stok kritis nasional"
-              headers={["Dapur", "Bahan", "Tersedia", "Minimum"]}
-              isEmpty={criticalStocks.length === 0}
-              emptyText="Seluruh persediaan bahan di atas batas minimum."
-            >
-              {criticalStocks.map((s) => {
-                const b = bahanMap.get(s.bahan_id);
-                return (
-                  <tr key={s.id} className="hover:bg-[#FBFBFA]">
-                    <td className="px-3.5 py-2.5 text-[#787774] whitespace-nowrap">
-                      {dapurMap.get(s.dapur_id)?.kode ?? s.dapur_id}
+              <DataTable
+                embedded
+                caption="Daftar pengadaan menunggu persetujuan"
+                headers={["No. PO", "Dapur", "Total Biaya", "Aksi"]}
+                isEmpty={pendingApproval.length === 0}
+                emptyText="Semua pengadaan di atas ambang batas sudah diputuskan."
+              >
+                {pendingApproval.map((po) => (
+                  <tr key={po.id} className="hover:bg-[#FBFBFA]">
+                    <td className="px-3.5 py-2.5 font-medium whitespace-nowrap">{po.nomor_po}</td>
+                    <td className="px-3.5 py-2.5 text-[#6E6D68]">
+                      {dapurMap.get(po.dapur_id)?.nama ?? po.dapur_id}
                     </td>
-                    <td className="px-3.5 py-2.5 font-medium">{b?.nama ?? s.bahan_id}</td>
                     <td className="px-3.5 py-2.5 tabular-nums font-medium whitespace-nowrap">
-                      {formatAngka(s.stok_tersedia)} {b?.satuan}
+                      {formatRupiah(po.total_biaya)}
                     </td>
-                    <td className="px-3.5 py-2.5 tabular-nums text-[#787774] whitespace-nowrap">
-                      {formatAngka(s.stok_minimum)} {b?.satuan}
-                    </td>
-                  </tr>
-                );
-              })}
-            </DataTable>
-          </SectionCard>
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <SectionCard
-            title="Pemeriksaan Mutu (QC) Terbaru"
-            subtitle={`Tercatat ${rejectedQC.length} temuan berstatus Ditolak`}
-          >
-            <DataTable
-              caption="Daftar pemeriksaan kualitas terbaru"
-              headers={["Tanggal", "Dapur", "Jenis", "Hasil"]}
-              isEmpty={db.pemeriksaan_kualitas.length === 0}
-            >
-              {db.pemeriksaan_kualitas.slice(0, 5).map((q) => (
-                <tr key={q.id} className="hover:bg-[#FBFBFA]">
-                  <td className="px-3.5 py-2.5 text-[#787774] whitespace-nowrap">
-                    {formatTanggal(q.tanggal_periksa)}
-                  </td>
-                  <td className="px-3.5 py-2.5 whitespace-nowrap">{dapurMap.get(q.dapur_id)?.kode ?? q.dapur_id}</td>
-                  <td className="px-3.5 py-2.5">
-                    {q.jenis}
-                    {q.suhu_makanan !== null ? ` (${q.suhu_makanan}°C)` : ""}
-                  </td>
-                  <td className="px-3.5 py-2.5">
-                    <StatusBadge status={q.hasil} />
-                  </td>
-                </tr>
-              ))}
-            </DataTable>
-          </SectionCard>
-
-          <SectionCard
-            title="Keluhan Eskalasi Pusat"
-            subtitle="Laporan sekolah dengan pemantauan pusat"
-            actions={
-              <SecondaryButton onClick={() => onNavigate("keluhan")}>
-                Buka Keluhan
-              </SecondaryButton>
-            }
-          >
-            <DataTable
-              caption="Daftar keluhan eskalasi"
-              headers={["Kode", "Sekolah", "Judul", "Status"]}
-              isEmpty={db.keluhan.filter((k) => k.dieskalasi).length === 0}
-              emptyText="Belum ada keluhan yang dieskalasi."
-            >
-              {db.keluhan
-                .filter((k) => k.dieskalasi)
-                .map((k) => (
-                  <tr key={k.id} className="hover:bg-[#FBFBFA]">
-                    <td className="px-3.5 py-2.5 font-medium whitespace-nowrap">{k.kode_keluhan}</td>
-                    <td className="px-3.5 py-2.5 text-[#787774]">
-                      {sekolahMap.get(k.sekolah_id)?.nama ?? k.sekolah_id}
-                    </td>
-                    <td className="px-3.5 py-2.5">{k.judul}</td>
                     <td className="px-3.5 py-2.5">
-                      <StatusBadge status={k.status} />
+                      <PrimaryButton
+                        onClick={() => {
+                          setFormError(null);
+                          setApprovalNote("");
+                          setApprovalModal({ open: true, po });
+                        }}
+                      >
+                        Tinjau
+                      </PrimaryButton>
                     </td>
                   </tr>
                 ))}
-            </DataTable>
-          </SectionCard>
+              </DataTable>
+            </SectionCard>
+
+            <SectionCard
+              title="Ringkasan Produksi &amp; Mutu per SPPG"
+              subtitle="Perbandingan produksi terhadap kapasitas harian dan kelulusan QC"
+              actions={
+                <SecondaryButton onClick={() => onNavigate("evaluasi")}>
+                  Evaluasi Detail
+                </SecondaryButton>
+              }
+            >
+              <div className="divide-y divide-[#E4E3DD]">
+                {db.dapur.map((d) => {
+                  const totalProd = db.produksi
+                    .filter((p) => p.dapur_id === d.id)
+                    .reduce((a, p) => a + p.jumlah_porsi, 0);
+                  const qcs = db.pemeriksaan_kualitas.filter((q) => q.dapur_id === d.id);
+                  const qcPass = qcs.filter((q) => q.hasil === "Lolos").length;
+                  const qcPct = qcs.length > 0 ? Math.round((qcPass / qcs.length) * 100) : 0;
+                  return (
+                    <div key={d.id} className="py-3 first:pt-0 last:pb-0 space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-[13px]">
+                        <div>
+                          <span className="font-medium text-[#1C1B18]">{d.nama}</span>
+                          <span className="ml-2 text-[12px] text-[#6E6D68]">{d.wilayah}</span>
+                        </div>
+                        <span className="text-[12px] tabular-nums text-[#6E6D68]">
+                          {formatAngka(totalProd)} porsi • QC {qcPct}% lolos
+                        </span>
+                      </div>
+                      <ProgressMeter
+                        value={totalProd}
+                        max={d.kapasitas_porsi_harian * 2}
+                        tone={qcPct < 75 ? "warn" : "accent"}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </SectionCard>
+          </div>
+
+          <div className="lg:col-span-5 space-y-5">
+            <SectionCard
+              title="Stok Kritis Lintas SPPG"
+              subtitle="Bahan di bawah atau sama dengan stok minimum"
+              noPadding
+            >
+              <DataTable
+                embedded
+                caption="Daftar stok kritis nasional"
+                headers={["SPPG", "Bahan", "Tersedia", "Min."]}
+                isEmpty={criticalStocks.length === 0}
+                emptyText="Seluruh persediaan di atas batas minimum."
+              >
+                {criticalStocks.map((s) => {
+                  const b = bahanMap.get(s.bahan_id);
+                  return (
+                    <tr key={s.id} className="hover:bg-[#FBFBFA]">
+                      <td className="px-3.5 py-2 text-[#6E6D68] whitespace-nowrap text-[12px]">
+                        {dapurMap.get(s.dapur_id)?.kode ?? s.dapur_id}
+                      </td>
+                      <td className="px-3.5 py-2 font-medium">{b?.nama ?? s.bahan_id}</td>
+                      <td className="px-3.5 py-2 tabular-nums font-medium text-[#B91C1C] whitespace-nowrap">
+                        {formatAngka(s.stok_tersedia)} {b?.satuan}
+                      </td>
+                      <td className="px-3.5 py-2 tabular-nums text-[#6E6D68] whitespace-nowrap">
+                        {formatAngka(s.stok_minimum)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </DataTable>
+            </SectionCard>
+
+            <SectionCard
+              title="Temuan QC &amp; Keluhan Eskalasi"
+              subtitle="Butuh tindak lanjut pengawasan pusat"
+              actions={
+                <SecondaryButton onClick={() => onNavigate("keluhan")}>
+                  Keluhan
+                </SecondaryButton>
+              }
+            >
+              <div className="space-y-3">
+                {rejectedQC.map((q) => (
+                  <div key={q.id} className="rounded border border-[#FECACA] bg-[#FEF2F2] px-3 py-2.5 text-[12px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-[#991B1B]">
+                        QC Ditolak • {dapurMap.get(q.dapur_id)?.kode}
+                      </span>
+                      <span className="text-[#991B1B] tabular-nums">
+                        {q.suhu_makanan !== null ? `${q.suhu_makanan}°C` : formatTanggal(q.tanggal_periksa)}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[#7F1D1D]">{q.catatan}</p>
+                  </div>
+                ))}
+
+                {db.keluhan
+                  .filter((k) => k.dieskalasi)
+                  .map((k) => (
+                    <div key={k.id} className="rounded border border-[#E4E3DD] bg-[#FBFBFA] px-3 py-2.5 text-[12px]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium text-[#1C1B18]">
+                          {k.kode_keluhan} • {sekolahMap.get(k.sekolah_id)?.nama}
+                        </span>
+                        <StatusBadge status={k.status} />
+                      </div>
+                      <p className="mt-1 text-[#6E6D68]">{k.judul}</p>
+                    </div>
+                  ))}
+              </div>
+            </SectionCard>
+          </div>
         </div>
 
         {renderApprovalModal()}
@@ -249,11 +284,40 @@ export function AdminPusatView({
     );
   }
 
-  // --- DATA MASTER ---
   if (activeTab === "master") {
+    const q = masterSearch.trim().toLowerCase();
+    const filteredDapur = db.dapur.filter(
+      (d) =>
+        !q ||
+        d.nama.toLowerCase().includes(q) ||
+        d.kode.toLowerCase().includes(q) ||
+        d.wilayah.toLowerCase().includes(q)
+    );
+    const filteredSekolah = db.sekolah.filter(
+      (s) =>
+        !q ||
+        s.nama.toLowerCase().includes(q) ||
+        s.npsn.toLowerCase().includes(q) ||
+        s.jenjang.toLowerCase().includes(q)
+    );
+    const filteredPemasok = db.pemasok.filter(
+      (p) =>
+        !q ||
+        p.nama.toLowerCase().includes(q) ||
+        p.kategori.toLowerCase().includes(q)
+    );
+    const filteredBahan = db.bahan_makanan.filter(
+      (b) =>
+        !q ||
+        b.nama.toLowerCase().includes(q) ||
+        b.kode.toLowerCase().includes(q) ||
+        b.kategori.toLowerCase().includes(q)
+    );
+
     return (
       <div>
         <PageHeader
+          eyebrow="Administrasi"
           title="Data Master Nasional"
           description="Kelola dapur SPPG, sekolah penerima, pemasok bahan, dan katalog bahan makanan."
           actions={
@@ -281,36 +345,49 @@ export function AdminPusatView({
           }
         />
 
-        <div className="flex flex-wrap gap-1 mb-4 border-b border-[#E6E5E0] pb-2" role="tablist" aria-label="Kategori data master">
-          {(
-            [
-              ["dapur", `Dapur SPPG (${db.dapur.length})`],
-              ["sekolah", `Sekolah (${db.sekolah.length})`],
-              ["pemasok", `Pemasok (${db.pemasok.length})`],
-              ["bahan", `Bahan Makanan (${db.bahan_makanan.length})`],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={masterTab === id}
-              onClick={() => setMasterTab(id)}
-              className={`rounded px-3 py-1.5 text-[13px] font-medium transition-colors cursor-pointer ${
-                masterTab === id
-                  ? "bg-[#F0FDF4] text-[#15803D]"
-                  : "text-[#787774] hover:bg-[#EFEFED] hover:text-[#37352F]"
-              }`}
-            >
-              {label}
-            </button>
-          ))}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4 border-b border-[#E4E3DD] pb-3">
+          <div className="flex flex-wrap gap-1" role="tablist" aria-label="Kategori data master">
+            {(
+              [
+                ["dapur", `Dapur SPPG (${db.dapur.length})`],
+                ["sekolah", `Sekolah (${db.sekolah.length})`],
+                ["pemasok", `Pemasok (${db.pemasok.length})`],
+                ["bahan", `Bahan (${db.bahan_makanan.length})`],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={masterTab === id}
+                onClick={() => setMasterTab(id)}
+                className={`rounded px-3 py-1.5 text-[13px] font-medium transition-colors cursor-pointer ${
+                  masterTab === id
+                    ? "bg-[#FFFFFF] text-[#1C1B18] border border-[#E4E3DD]"
+                    : "text-[#6E6D68] hover:bg-[#ECECE7] hover:text-[#1C1B18] border border-transparent"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <search className="w-full sm:w-64">
+            <input
+              type="search"
+              aria-label="Cari data master"
+              value={masterSearch}
+              onChange={(e) => setMasterSearch(e.target.value)}
+              placeholder="Cari nama, kode, wilayah..."
+              className={inputClass}
+            />
+          </search>
         </div>
 
         {masterTab === "pemasok" ? (
           <div className="mb-4">
             <InlineHint>
-              Pemasok berstatus <strong>Nonaktif</strong> tidak dapat dipilih saat dapur membuat pengadaan (PO) baru.
+              Pemasok berstatus <strong>Nonaktif</strong> otomatis diblokir pada pembuatan pengadaan (PO) baru.
             </InlineHint>
           </div>
         ) : null}
@@ -319,13 +396,13 @@ export function AdminPusatView({
           <DataTable
             caption="Daftar dapur SPPG"
             headers={["Kode", "Nama Dapur", "Wilayah", "Penanggung Jawab", "Kapasitas / Hari", "Status", "Aksi"]}
-            isEmpty={db.dapur.length === 0}
+            isEmpty={filteredDapur.length === 0}
           >
-            {db.dapur.map((d) => (
+            {filteredDapur.map((d) => (
               <tr key={d.id} className="hover:bg-[#FBFBFA]">
                 <td className="px-3.5 py-2.5 font-medium whitespace-nowrap">{d.kode}</td>
                 <td className="px-3.5 py-2.5">{d.nama}</td>
-                <td className="px-3.5 py-2.5 text-[#787774]">{d.wilayah}</td>
+                <td className="px-3.5 py-2.5 text-[#6E6D68]">{d.wilayah}</td>
                 <td className="px-3.5 py-2.5">{d.penanggung_jawab}</td>
                 <td className="px-3.5 py-2.5 tabular-nums whitespace-nowrap">{formatAngka(d.kapasitas_porsi_harian)} porsi</td>
                 <td className="px-3.5 py-2.5"><StatusBadge status={d.status} /></td>
@@ -343,15 +420,15 @@ export function AdminPusatView({
           <DataTable
             caption="Daftar sekolah penerima"
             headers={["NPSN", "Nama Sekolah", "Jenjang", "Jumlah Siswa", "Dapur Pengampu", "Status", "Aksi"]}
-            isEmpty={db.sekolah.length === 0}
+            isEmpty={filteredSekolah.length === 0}
           >
-            {db.sekolah.map((s) => (
+            {filteredSekolah.map((s) => (
               <tr key={s.id} className="hover:bg-[#FBFBFA]">
                 <td className="px-3.5 py-2.5 font-medium tabular-nums">{s.npsn}</td>
                 <td className="px-3.5 py-2.5">{s.nama}</td>
                 <td className="px-3.5 py-2.5">{s.jenjang}</td>
                 <td className="px-3.5 py-2.5 tabular-nums">{formatAngka(s.jumlah_siswa)}</td>
-                <td className="px-3.5 py-2.5 text-[#787774]">{dapurMap.get(s.dapur_id)?.nama ?? s.dapur_id}</td>
+                <td className="px-3.5 py-2.5 text-[#6E6D68]">{dapurMap.get(s.dapur_id)?.nama ?? s.dapur_id}</td>
                 <td className="px-3.5 py-2.5"><StatusBadge status={s.status} /></td>
                 <td className="px-3.5 py-2.5">
                   <SecondaryButton onClick={() => { setFormError(null); setSekolahModal({ open: true, editing: s }); }}>
@@ -367,14 +444,14 @@ export function AdminPusatView({
           <DataTable
             caption="Daftar pemasok bahan"
             headers={["Nama Pemasok", "Kategori", "Kontak", "Alamat", "Status", "Aksi"]}
-            isEmpty={db.pemasok.length === 0}
+            isEmpty={filteredPemasok.length === 0}
           >
-            {db.pemasok.map((p) => (
+            {filteredPemasok.map((p) => (
               <tr key={p.id} className="hover:bg-[#FBFBFA]">
                 <td className="px-3.5 py-2.5 font-medium">{p.nama}</td>
-                <td className="px-3.5 py-2.5 text-[#787774]">{p.kategori}</td>
+                <td className="px-3.5 py-2.5 text-[#6E6D68]">{p.kategori}</td>
                 <td className="px-3.5 py-2.5 tabular-nums whitespace-nowrap">{p.kontak}</td>
-                <td className="px-3.5 py-2.5 text-[#787774]">{p.alamat}</td>
+                <td className="px-3.5 py-2.5 text-[#6E6D68]">{p.alamat}</td>
                 <td className="px-3.5 py-2.5"><StatusBadge status={p.status} /></td>
                 <td className="px-3.5 py-2.5 flex items-center gap-1.5">
                   <SecondaryButton onClick={() => { setFormError(null); setPemasokModal({ open: true, editing: p }); }}>
@@ -382,10 +459,11 @@ export function AdminPusatView({
                   </SecondaryButton>
                   <SecondaryButton
                     onClick={() =>
-                      onMutate(
-                        (cur) => repository.togglePemasokStatus(cur, p.id),
+                      void onAction(
+                        "togglePemasokStatus",
+                        { pemasokId: p.id },
                         `Status pemasok "${p.nama}" diperbarui.`
-                      )
+                      ).catch(() => {})
                     }
                   >
                     {p.status === "Aktif" ? "Nonaktifkan" : "Aktifkan"}
@@ -400,13 +478,13 @@ export function AdminPusatView({
           <DataTable
             caption="Daftar bahan makanan"
             headers={["Kode", "Nama Bahan", "Kategori", "Satuan", "Stok Min.", "Harga Referensi", "Aksi"]}
-            isEmpty={db.bahan_makanan.length === 0}
+            isEmpty={filteredBahan.length === 0}
           >
-            {db.bahan_makanan.map((b) => (
+            {filteredBahan.map((b) => (
               <tr key={b.id} className="hover:bg-[#FBFBFA]">
                 <td className="px-3.5 py-2.5 font-medium whitespace-nowrap">{b.kode}</td>
                 <td className="px-3.5 py-2.5">{b.nama}</td>
-                <td className="px-3.5 py-2.5 text-[#787774]">{b.kategori}</td>
+                <td className="px-3.5 py-2.5 text-[#6E6D68]">{b.kategori}</td>
                 <td className="px-3.5 py-2.5">{b.satuan}</td>
                 <td className="px-3.5 py-2.5 tabular-nums">{formatAngka(b.stok_minimum_default)}</td>
                 <td className="px-3.5 py-2.5 tabular-nums whitespace-nowrap">{formatRupiah(b.harga_referensi)}</td>
@@ -430,11 +508,8 @@ export function AdminPusatView({
             error={formError}
             onError={setFormError}
             onClose={() => setDapurModal({ open: false })}
-            onSave={(payload) => {
-              onMutate(
-                (cur) => repository.upsertDapur(cur, payload),
-                "Data dapur SPPG tersimpan."
-              );
+            onSave={async (payload) => {
+              await onAction("upsertDapur", payload, "Data dapur SPPG tersimpan.");
               setDapurModal({ open: false });
             }}
           />
@@ -451,11 +526,8 @@ export function AdminPusatView({
             error={formError}
             onError={setFormError}
             onClose={() => setSekolahModal({ open: false })}
-            onSave={(payload) => {
-              onMutate(
-                (cur) => repository.upsertSekolah(cur, payload),
-                "Data sekolah tersimpan."
-              );
+            onSave={async (payload) => {
+              await onAction("upsertSekolah", payload, "Data sekolah tersimpan.");
               setSekolahModal({ open: false });
             }}
           />
@@ -471,11 +543,8 @@ export function AdminPusatView({
             error={formError}
             onError={setFormError}
             onClose={() => setPemasokModal({ open: false })}
-            onSave={(payload) => {
-              onMutate(
-                (cur) => repository.upsertPemasok(cur, payload),
-                "Data pemasok tersimpan."
-              );
+            onSave={async (payload) => {
+              await onAction("upsertPemasok", payload, "Data pemasok tersimpan.");
               setPemasokModal({ open: false });
             }}
           />
@@ -491,11 +560,8 @@ export function AdminPusatView({
             error={formError}
             onError={setFormError}
             onClose={() => setBahanModal({ open: false })}
-            onSave={(payload) => {
-              onMutate(
-                (cur) => repository.upsertBahan(cur, payload),
-                "Data bahan makanan tersimpan."
-              );
+            onSave={async (payload) => {
+              await onAction("upsertBahan", payload, "Data bahan makanan tersimpan.");
               setBahanModal({ open: false });
             }}
           />
@@ -504,11 +570,11 @@ export function AdminPusatView({
     );
   }
 
-  // --- MANAJEMEN AKUN ---
   if (activeTab === "akun") {
     return (
       <div>
         <PageHeader
+          eyebrow="Administrasi"
           title="Manajemen Akun Pengguna"
           description="Atur peran dan keterikatan unit dapur (admin_sppg) atau sekolah (admin_sekolah)."
           actions={
@@ -533,9 +599,9 @@ export function AdminPusatView({
             return (
               <tr key={u.id} className="hover:bg-[#FBFBFA]">
                 <td className="px-3.5 py-2.5 font-medium">{u.nama}</td>
-                <td className="px-3.5 py-2.5 text-[#787774]">{u.email}</td>
+                <td className="px-3.5 py-2.5 text-[#6E6D68]">{u.email}</td>
                 <td className="px-3.5 py-2.5 whitespace-nowrap">{u.role}</td>
-                <td className="px-3.5 py-2.5 text-[#787774]">{unit}</td>
+                <td className="px-3.5 py-2.5 text-[#6E6D68]">{unit}</td>
                 <td className="px-3.5 py-2.5"><StatusBadge status={u.status} /></td>
                 <td className="px-3.5 py-2.5">
                   <SecondaryButton onClick={() => { setFormError(null); setUserModal({ open: true, editing: u }); }}>
@@ -558,11 +624,8 @@ export function AdminPusatView({
             error={formError}
             onError={setFormError}
             onClose={() => setUserModal({ open: false })}
-            onSave={(payload) => {
-              onMutate(
-                (cur) => repository.upsertUser(cur, payload),
-                "Akun pengguna tersimpan."
-              );
+            onSave={async (payload) => {
+              await onAction("upsertUser", payload, "Akun pengguna tersimpan.");
               setUserModal({ open: false });
             }}
           />
@@ -571,11 +634,11 @@ export function AdminPusatView({
     );
   }
 
-  // --- PERSETUJUAN PENGADAAN ---
   if (activeTab === "persetujuan") {
     return (
       <div>
         <PageHeader
+          eyebrow="Pengawasan"
           title="Persetujuan Pengadaan"
           description={`Pengajuan dengan total di atas ${formatRupiah(APPROVAL_THRESHOLD_IDR)} menunggu persetujuan Pusat sebelum status berubah menjadi Dipesan.`}
         />
@@ -588,12 +651,12 @@ export function AdminPusatView({
           {db.pengadaan.map((po) => (
             <tr key={po.id} className="hover:bg-[#FBFBFA]">
               <td className="px-3.5 py-2.5 font-medium whitespace-nowrap">{po.nomor_po}</td>
-              <td className="px-3.5 py-2.5 text-[#787774] whitespace-nowrap">{formatTanggal(po.tanggal_pengadaan)}</td>
+              <td className="px-3.5 py-2.5 text-[#6E6D68] whitespace-nowrap">{formatTanggal(po.tanggal_pengadaan)}</td>
               <td className="px-3.5 py-2.5">{dapurMap.get(po.dapur_id)?.nama ?? po.dapur_id}</td>
-              <td className="px-3.5 py-2.5 text-[#787774]">{pemasokMap.get(po.pemasok_id)?.nama ?? po.pemasok_id}</td>
+              <td className="px-3.5 py-2.5 text-[#6E6D68]">{pemasokMap.get(po.pemasok_id)?.nama ?? po.pemasok_id}</td>
               <td className="px-3.5 py-2.5 tabular-nums font-medium whitespace-nowrap">{formatRupiah(po.total_biaya)}</td>
               <td className="px-3.5 py-2.5"><StatusBadge status={po.status} /></td>
-              <td className="px-3.5 py-2.5 text-[#787774] max-w-[220px] truncate">{po.catatan_persetujuan ?? po.catatan_pengajuan}</td>
+              <td className="px-3.5 py-2.5 text-[#6E6D68] max-w-[220px] truncate">{po.catatan_persetujuan ?? po.catatan_pengajuan}</td>
               <td className="px-3.5 py-2.5">
                 <SecondaryButton
                   onClick={() => {
@@ -614,11 +677,11 @@ export function AdminPusatView({
     );
   }
 
-  // --- EVALUASI ---
   if (activeTab === "evaluasi") {
     return (
       <div>
         <PageHeader
+          eyebrow="Ringkasan"
           title="Evaluasi Kinerja SPPG"
           description="Rekap kapasitas, total porsi diproduksi, penerimaan sekolah, kelulusan QC, dan keluhan per dapur."
         />
@@ -631,7 +694,7 @@ export function AdminPusatView({
           {db.dapur.map((d) => {
             const totalProd = db.produksi
               .filter((p) => p.dapur_id === d.id)
-              .reduce((a, p) => a + p.total_porsi, 0);
+              .reduce((a, p) => a + p.jumlah_porsi, 0);
             const distList = db.distribusi.filter((x) => x.dapur_id === d.id);
             const sent = distList.reduce((a, x) => a + x.jumlah_porsi_dikirim, 0);
             const recv = distList.reduce((a, x) => a + (x.jumlah_porsi_diterima ?? 0), 0);
@@ -646,7 +709,7 @@ export function AdminPusatView({
               <tr key={d.id} className="hover:bg-[#FBFBFA]">
                 <td className="px-3.5 py-2.5">
                   <div className="font-medium">{d.nama}</div>
-                  <div className="text-[12px] text-[#787774]">{d.kode} — {d.wilayah}</div>
+                  <div className="text-[12px] text-[#6E6D68]">{d.kode} — {d.wilayah}</div>
                 </td>
                 <td className="px-3.5 py-2.5 tabular-nums whitespace-nowrap">{formatAngka(d.kapasitas_porsi_harian)} porsi</td>
                 <td className="px-3.5 py-2.5 tabular-nums font-medium whitespace-nowrap">{formatAngka(totalProd)} porsi</td>
@@ -666,7 +729,6 @@ export function AdminPusatView({
     );
   }
 
-  // --- KELUHAN & ESKALASI ---
   if (activeTab === "keluhan") {
     const filtered = db.keluhan.filter((k) => {
       if (keluhanFilter === "escalated") return k.dieskalasi;
@@ -677,6 +739,7 @@ export function AdminPusatView({
     return (
       <div>
         <PageHeader
+          eyebrow="Pengawasan"
           title="Keluhan &amp; Eskalasi Pusat"
           description="Pantau keluhan dari sekolah, balasan dapur SPPG, serta tambahkan catatan eskalasi pusat."
         />
@@ -695,8 +758,8 @@ export function AdminPusatView({
               onClick={() => setKeluhanFilter(id)}
               className={`rounded px-3 py-1.5 text-[12px] font-medium border cursor-pointer ${
                 keluhanFilter === id
-                  ? "bg-[#F0FDF4] text-[#15803D] border-[#16A34A]/30"
-                  : "bg-[#FFFFFF] text-[#787774] border-[#E6E5E0] hover:bg-[#EFEFED]"
+                  ? "bg-[#FFFFFF] text-[#1C1B18] border-[#1C1B18]/40"
+                  : "bg-[#FBFBFA] text-[#6E6D68] border-[#E4E3DD] hover:bg-[#ECECE7]"
               }`}
             >
               {label}
@@ -712,14 +775,14 @@ export function AdminPusatView({
           {filtered.map((k) => (
             <tr key={k.id} className="hover:bg-[#FBFBFA] align-top">
               <td className="px-3.5 py-2.5 font-medium whitespace-nowrap">{k.kode_keluhan}</td>
-              <td className="px-3.5 py-2.5 text-[#787774] whitespace-nowrap">{formatTanggal(k.tanggal_lapor)}</td>
+              <td className="px-3.5 py-2.5 text-[#6E6D68] whitespace-nowrap">{formatTanggal(k.tanggal_lapor)}</td>
               <td className="px-3.5 py-2.5">{sekolahMap.get(k.sekolah_id)?.nama ?? k.sekolah_id}</td>
-              <td className="px-3.5 py-2.5 text-[#787774] whitespace-nowrap">{dapurMap.get(k.dapur_id)?.kode ?? k.dapur_id}</td>
+              <td className="px-3.5 py-2.5 text-[#6E6D68] whitespace-nowrap">{dapurMap.get(k.dapur_id)?.kode ?? k.dapur_id}</td>
               <td className="px-3.5 py-2.5 max-w-sm">
                 <div className="font-medium">{k.judul}</div>
-                <div className="text-[12px] text-[#787774] mt-0.5">{k.deskripsi}</div>
+                <div className="text-[12px] text-[#6E6D68] mt-0.5">{k.deskripsi}</div>
                 {k.balasan_dapur ? (
-                  <div className="mt-1.5 text-[12px] border-l-2 border-[#E6E5E0] pl-2 text-[#37352F]">
+                  <div className="mt-1.5 text-[12px] border-l-2 border-[#E4E3DD] pl-2 text-[#1C1B18]">
                     Dapur: {k.balasan_dapur}
                   </div>
                 ) : null}
@@ -729,8 +792,8 @@ export function AdminPusatView({
                   </div>
                 ) : null}
               </td>
-              <td className="px-3.5 py-2.5 text-[12px] text-[#787774] whitespace-nowrap">
-                {k.dieskalasi ? "Dieskalasi" : "—"}
+              <td className="px-3.5 py-2.5 whitespace-nowrap">
+                {k.dieskalasi ? <StatusBadge status="Eskalasi" /> : <span className="text-[#6E6D68]">—</span>}
               </td>
               <td className="px-3.5 py-2.5"><StatusBadge status={k.status} /></td>
               <td className="px-3.5 py-2.5">
@@ -758,20 +821,20 @@ export function AdminPusatView({
         >
           <form
             className="space-y-3"
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
               if (!escalateModal.item) return;
               const targetId = escalateModal.item.id;
-              onMutate(
-                (cur) =>
-                  repository.escalateKeluhan(cur, {
-                    keluhan_id: targetId,
-                    dieskalasi: escalateFlag,
-                    catatan_eskalasi_pusat: escalateNote,
-                    status: escalateStatus,
-                  }),
+              await onAction(
+                "escalateKeluhan",
+                {
+                  keluhan_id: targetId,
+                  dieskalasi: escalateFlag,
+                  catatan_eskalasi_pusat: escalateNote,
+                  status: escalateStatus,
+                },
                 "Catatan eskalasi pusat diperbarui."
-              );
+              ).catch(() => {});
               setEscalateModal({ open: false });
             }}
           >
@@ -783,7 +846,7 @@ export function AdminPusatView({
                 onChange={(e) => setEscalateFlag(e.target.checked)}
                 className="h-4 w-4 accent-[#16A34A]"
               />
-              <label htmlFor="esc-flag" className="text-[13px] font-medium text-[#37352F]">
+              <label htmlFor="esc-flag" className="text-[13px] font-medium text-[#1C1B18]">
                 Tandai sebagai keluhan dieskalasi ke Pusat
               </label>
             </div>
@@ -822,7 +885,6 @@ export function AdminPusatView({
     );
   }
 
-  // --- LAPORAN ---
   const inPeriod = (dateStr: string) =>
     (!periodStart || dateStr >= periodStart) && (!periodEnd || dateStr <= periodEnd);
 
@@ -840,6 +902,7 @@ export function AdminPusatView({
   return (
     <div>
       <PageHeader
+        eyebrow="Ringkasan"
         title="Laporan Periodik"
         description="Filter rentang tanggal produksi, distribusi, pengadaan, serta ekspor rekap distribusi ke CSV."
         actions={
@@ -868,7 +931,7 @@ export function AdminPusatView({
         }
       />
 
-      <div className="flex flex-wrap items-end gap-3 mb-6 rounded-md border border-[#E6E5E0] bg-[#FBFBFA] p-3.5">
+      <div className="flex flex-wrap items-end gap-3 mb-5 rounded-md border border-[#E4E3DD] bg-[#FFFFFF] p-3.5">
         <div>
           <label htmlFor="rep-start" className={labelClass}>Tanggal Mulai</label>
           <input id="rep-start" type="date" value={periodStart} onChange={(e) => setPeriodStart(e.target.value)} className={inputClass} />
@@ -877,17 +940,24 @@ export function AdminPusatView({
           <label htmlFor="rep-end" className={labelClass}>Tanggal Selesai</label>
           <input id="rep-end" type="date" value={periodEnd} onChange={(e) => setPeriodEnd(e.target.value)} className={inputClass} />
         </div>
-        <div className="text-[12px] text-[#787774] pb-1.5">
+        <div className="text-[12px] text-[#6E6D68] pb-1.5">
           Menampilkan {periodDistribusi.length} pengiriman &amp; {periodPengadaan.length} pengadaan.
         </div>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
-        <StatCard label="Total Porsi Diproduksi" value={formatAngka(periodProduksi.reduce((a, p) => a + p.total_porsi, 0))} />
-        <StatCard label="Porsi Dikirim / Diterima" value={`${formatAngka(periodSent)} / ${formatAngka(periodRecv)}`} />
-        <StatCard label="Realisasi Pengadaan" value={formatRupiah(periodSpend)} />
-        <StatCard label="Keluhan Masuk" value={periodKeluhan.length} />
-      </div>
+      <MetricStrip
+        items={[
+          { label: "Total Porsi Diproduksi", value: formatAngka(periodProduksi.reduce((a, p) => a + p.jumlah_porsi, 0)) },
+          {
+            label: "Porsi Diterima / Dikirim",
+            value: `${formatAngka(periodRecv)} / ${formatAngka(periodSent)}`,
+            progress: periodSent > 0 ? Math.round((periodRecv / periodSent) * 100) : 0,
+            tone: "accent",
+          },
+          { label: "Realisasi Pengadaan", value: formatRupiah(periodSpend) },
+          { label: "Keluhan Masuk", value: periodKeluhan.length },
+        ]}
+      />
 
       <DataTable
         caption="Rincian distribusi pada periode terpilih"
@@ -898,7 +968,7 @@ export function AdminPusatView({
         {periodDistribusi.map((d) => (
           <tr key={d.id} className="hover:bg-[#FBFBFA]">
             <td className="px-3.5 py-2.5 font-medium whitespace-nowrap">{d.kode_distribusi}</td>
-            <td className="px-3.5 py-2.5 text-[#787774] whitespace-nowrap">{formatTanggal(d.tanggal_kirim)}</td>
+            <td className="px-3.5 py-2.5 text-[#6E6D68] whitespace-nowrap">{formatTanggal(d.tanggal_kirim)}</td>
             <td className="px-3.5 py-2.5">{dapurMap.get(d.dapur_id)?.nama ?? d.dapur_id}</td>
             <td className="px-3.5 py-2.5">{sekolahMap.get(d.sekolah_id)?.nama ?? d.sekolah_id}</td>
             <td className="px-3.5 py-2.5 tabular-nums">{formatAngka(d.jumlah_porsi_dikirim)}</td>
@@ -928,9 +998,9 @@ export function AdminPusatView({
         {formError ? <AlertBanner message={formError} /> : null}
         {po ? (
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[13px] rounded border border-[#E6E5E0] bg-[#FBFBFA] p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[13px] rounded border border-[#E4E3DD] bg-[#FBFBFA] p-3">
               <div>
-                <div className="text-[#787774] text-[12px]">Total Biaya PO</div>
+                <div className="text-[#6E6D68] text-[12px]">Total Biaya PO</div>
                 <div className="text-[16px] font-semibold tabular-nums">{formatRupiah(po.total_biaya)}</div>
               </div>
               <StatusBadge status={po.status} />
@@ -953,12 +1023,12 @@ export function AdminPusatView({
               })}
             </DataTable>
 
-            <div className="text-[12px] text-[#787774]">
-              Catatan pengajuan: <span className="text-[#37352F]">{po.catatan_pengajuan}</span>
+            <div className="text-[12px] text-[#6E6D68]">
+              Catatan pengajuan: <span className="text-[#1C1B18]">{po.catatan_pengajuan}</span>
             </div>
 
             {po.status === "Menunggu Persetujuan" ? (
-              <div className="space-y-3 pt-2 border-t border-[#E6E5E0]">
+              <div className="space-y-3 pt-2 border-t border-[#E4E3DD]">
                 <div>
                   <label htmlFor="apr-note" className={labelClass}>Catatan Keputusan Pusat</label>
                   <textarea
@@ -973,17 +1043,16 @@ export function AdminPusatView({
                 <div className="flex justify-end gap-2">
                   <SecondaryButton
                     type="button"
-                    onClick={() => {
-                      onMutate(
-                        (cur) =>
-                          repository.approveOrRejectPengadaan(cur, {
-                            pengadaan_id: po.id,
-                            decision: "reject",
-                            catatan_persetujuan: approvalNote,
-                            user_id: activeUser.id,
-                          }),
+                    onClick={async () => {
+                      await onAction(
+                        "approveOrRejectPengadaan",
+                        {
+                          pengadaan_id: po.id,
+                          decision: "reject",
+                          catatan_persetujuan: approvalNote,
+                        },
                         `PO ${po.nomor_po} ditolak.`
-                      );
+                      ).catch(() => {});
                       setApprovalModal({ open: false });
                     }}
                   >
@@ -991,17 +1060,16 @@ export function AdminPusatView({
                   </SecondaryButton>
                   <PrimaryButton
                     type="button"
-                    onClick={() => {
-                      onMutate(
-                        (cur) =>
-                          repository.approveOrRejectPengadaan(cur, {
-                            pengadaan_id: po.id,
-                            decision: "approve",
-                            catatan_persetujuan: approvalNote,
-                            user_id: activeUser.id,
-                          }),
+                    onClick={async () => {
+                      await onAction(
+                        "approveOrRejectPengadaan",
+                        {
+                          pengadaan_id: po.id,
+                          decision: "approve",
+                          catatan_persetujuan: approvalNote,
+                        },
                         `PO ${po.nomor_po} disetujui (status: Dipesan).`
-                      );
+                      ).catch(() => {});
                       setApprovalModal({ open: false });
                     }}
                   >
@@ -1028,7 +1096,7 @@ function DapurFormBody({
   error: string | null;
   onError: (msg: string | null) => void;
   onClose: () => void;
-  onSave: (payload: Omit<Dapur, "id"> & { id?: string }) => void;
+  onSave: (payload: Omit<Dapur, "id"> & { id?: string }) => Promise<void>;
 }) {
   const [kode, setKode] = useState(editing?.kode ?? "");
   const [nama, setNama] = useState(editing?.nama ?? "");
@@ -1041,10 +1109,10 @@ function DapurFormBody({
   return (
     <form
       className="space-y-3"
-      onSubmit={(e) => {
+      onSubmit={async (e) => {
         e.preventDefault();
         try {
-          onSave({
+          await onSave({
             id: editing?.id,
             kode,
             nama,
@@ -1122,7 +1190,7 @@ function SekolahFormBody({
   error: string | null;
   onError: (msg: string | null) => void;
   onClose: () => void;
-  onSave: (payload: Omit<Sekolah, "id"> & { id?: string }) => void;
+  onSave: (payload: Omit<Sekolah, "id"> & { id?: string }) => Promise<void>;
 }) {
   const [npsn, setNpsn] = useState(editing?.npsn ?? "");
   const [nama, setNama] = useState(editing?.nama ?? "");
@@ -1135,10 +1203,10 @@ function SekolahFormBody({
   return (
     <form
       className="space-y-3"
-      onSubmit={(e) => {
+      onSubmit={async (e) => {
         e.preventDefault();
         try {
-          onSave({
+          await onSave({
             id: editing?.id,
             npsn,
             nama,
@@ -1233,7 +1301,7 @@ function PemasokFormBody({
   error: string | null;
   onError: (msg: string | null) => void;
   onClose: () => void;
-  onSave: (payload: Omit<Pemasok, "id"> & { id?: string }) => void;
+  onSave: (payload: Omit<Pemasok, "id"> & { id?: string }) => Promise<void>;
 }) {
   const [nama, setNama] = useState(editing?.nama ?? "");
   const [kategori, setKategori] = useState(editing?.kategori ?? "Bahan Pokok");
@@ -1244,10 +1312,10 @@ function PemasokFormBody({
   return (
     <form
       className="space-y-3"
-      onSubmit={(e) => {
+      onSubmit={async (e) => {
         e.preventDefault();
         try {
-          onSave({ id: editing?.id, nama, kategori, kontak, alamat, status });
+          await onSave({ id: editing?.id, nama, kategori, kontak, alamat, status });
         } catch (err) {
           onError(err instanceof Error ? err.message : "Gagal menyimpan.");
         }
@@ -1304,7 +1372,7 @@ function BahanFormBody({
   error: string | null;
   onError: (msg: string | null) => void;
   onClose: () => void;
-  onSave: (payload: Omit<BahanMakanan, "id"> & { id?: string }) => void;
+  onSave: (payload: Omit<BahanMakanan, "id"> & { id?: string }) => Promise<void>;
 }) {
   const [kode, setKode] = useState(editing?.kode ?? "");
   const [kategori, setKategori] = useState<BahanMakanan["kategori"]>(editing?.kategori ?? "Pokok");
@@ -1316,10 +1384,10 @@ function BahanFormBody({
   return (
     <form
       className="space-y-3"
-      onSubmit={(e) => {
+      onSubmit={async (e) => {
         e.preventDefault();
         try {
-          onSave({
+          await onSave({
             id: editing?.id,
             kode,
             nama,
@@ -1400,15 +1468,17 @@ function UserFormModalBody({
     id?: string;
     nama: string;
     email: string;
+    password?: string;
     role: Role;
     dapur_id: string | null;
     sekolah_id: string | null;
     status: ActiveStatus;
-  }) => void;
+  }) => Promise<void>;
 }) {
   const [role, setRole] = useState<Role>(editing?.role ?? "admin_sppg");
   const [nama, setNama] = useState(editing?.nama ?? "");
   const [email, setEmail] = useState(editing?.email ?? "");
+  const [password, setPassword] = useState("");
   const [dapurId, setDapurId] = useState(editing?.dapur_id ?? db.dapur[0]?.id ?? "");
   const [sekolahId, setSekolahId] = useState(editing?.sekolah_id ?? db.sekolah[0]?.id ?? "");
   const [status, setStatus] = useState<ActiveStatus>(editing?.status ?? "Aktif");
@@ -1416,13 +1486,14 @@ function UserFormModalBody({
   return (
     <form
       className="space-y-3"
-      onSubmit={(e) => {
+      onSubmit={async (e) => {
         e.preventDefault();
         try {
-          onSave({
+          await onSave({
             id: editing?.id,
             nama,
             email,
+            password: password.trim() || undefined,
             role,
             dapur_id: role === "admin_sppg" ? dapurId : null,
             sekolah_id: role === "admin_sekolah" ? sekolahId : null,
@@ -1438,9 +1509,24 @@ function UserFormModalBody({
         <label htmlFor="usr-nama" className={labelClass}>Nama Lengkap</label>
         <input id="usr-nama" required value={nama} onChange={(e) => setNama(e.target.value)} className={inputClass} />
       </div>
-      <div>
-        <label htmlFor="usr-email" className={labelClass}>Email</label>
-        <input id="usr-email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} className={inputClass} />
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label htmlFor="usr-email" className={labelClass}>Email</label>
+          <input id="usr-email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} className={inputClass} />
+        </div>
+        <div>
+          <label htmlFor="usr-pass" className={labelClass}>
+            {editing ? "Kata Sandi Baru (Opsional)" : "Kata Sandi (Default: gizora123)"}
+          </label>
+          <input
+            id="usr-pass"
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            className={inputClass}
+            placeholder={editing ? "Biarkan kosong jika tetap" : "gizora123"}
+          />
+        </div>
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div>

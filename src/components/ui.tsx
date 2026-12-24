@@ -4,22 +4,29 @@ import React, { useEffect, useId, useRef } from "react";
 import { IconClose } from "./icons";
 
 export function PageHeader({
+  eyebrow,
   title,
   description,
   actions,
 }: {
+  eyebrow?: string;
   title: string;
   description?: string;
   actions?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between border-b border-[#E6E5E0] pb-4 mb-6">
-      <div>
-        <h1 className="text-[22px] leading-tight font-semibold tracking-[-0.01em] text-[#37352F]">
+    <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between pb-5 mb-6 border-b border-[#E4E3DD]">
+      <div className="min-w-0">
+        {eyebrow ? (
+          <div className="text-[11px] font-medium uppercase tracking-[0.06em] text-[#6E6D68] mb-1">
+            {eyebrow}
+          </div>
+        ) : null}
+        <h1 className="text-[22px] leading-tight font-semibold tracking-[-0.02em] text-[#1C1B18]">
           {title}
         </h1>
         {description ? (
-          <p className="mt-1 text-[13px] text-[#787774] leading-relaxed">
+          <p className="mt-1 text-[13px] text-[#6E6D68] leading-relaxed max-w-2xl">
             {description}
           </p>
         ) : null}
@@ -29,28 +36,133 @@ export function PageHeader({
   );
 }
 
-export function StatCard({
-  label,
-  value,
-  hint,
-  highlight = false,
-}: {
+export interface MetricItem {
   label: string;
   value: string | number;
   hint?: string;
-  highlight?: boolean;
-}) {
+  tone?: "default" | "accent" | "warn" | "critical";
+  progress?: number;
+}
+
+export function MetricStrip({ items }: { items: MetricItem[] }) {
   return (
-    <div
-      className={`rounded-md border p-4 bg-[#FFFFFF] ${
-        highlight ? "border-[#16A34A]/45 bg-[#F0FDF4]" : "border-[#E6E5E0]"
-      }`}
-    >
-      <div className="text-[12px] font-medium text-[#787774]">{label}</div>
-      <div className="mt-1.5 text-[24px] leading-none font-semibold tabular-nums text-[#37352F]">
-        {value}
+    <div className="mb-6 rounded-md border border-[#E4E3DD] bg-[#FFFFFF] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[#E4E3DD]">
+      {items.map((item) => {
+        const valueColor =
+          item.tone === "accent"
+            ? "text-[#15803D]"
+            : item.tone === "warn"
+              ? "text-[#B45309]"
+              : item.tone === "critical"
+                ? "text-[#B91C1C]"
+                : "text-[#1C1B18]";
+        const barColor =
+          item.tone === "critical"
+            ? "bg-[#B91C1C]"
+            : item.tone === "warn"
+              ? "bg-[#D97706]"
+              : "bg-[#16A34A]";
+
+        return (
+          <div key={item.label} className="px-4 py-3.5 flex flex-col justify-between">
+            <div className="text-[12px] font-medium text-[#6E6D68]">{item.label}</div>
+            <div className={`mt-1.5 text-[22px] leading-none font-semibold tabular-nums tracking-[-0.02em] ${valueColor}`}>
+              {item.value}
+            </div>
+            {typeof item.progress === "number" ? (
+              <div className="mt-2.5 h-1.5 w-full rounded-sm bg-[#ECECE7] overflow-hidden">
+                <div
+                  className={`h-full ${barColor}`}
+                  style={{ width: `${Math.max(0, Math.min(100, item.progress))}%` }}
+                />
+              </div>
+            ) : null}
+            {item.hint ? (
+              <div className="mt-2 text-[11px] text-[#6E6D68] truncate">{item.hint}</div>
+            ) : null}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+export interface PipelineStep {
+  id: string;
+  step: string;
+  label: string;
+  count: number;
+  detail: string;
+  statusTone?: "default" | "accent" | "warn";
+  onClick?: () => void;
+}
+
+export function WorkflowPipeline({ steps }: { steps: PipelineStep[] }) {
+  return (
+    <div className="mb-6 rounded-md border border-[#E4E3DD] bg-[#FFFFFF] overflow-hidden">
+      <div className="px-4 py-2 border-b border-[#E4E3DD] bg-[#FBFBFA] flex items-center justify-between">
+        <span className="text-[11px] font-medium uppercase tracking-[0.06em] text-[#6E6D68]">
+          Alur Operasional Harian
+        </span>
+        <span className="text-[11px] text-[#6E6D68]">Klik tahap untuk membuka modul</span>
       </div>
-      {hint ? <div className="mt-2 text-[12px] text-[#787774]">{hint}</div> : null}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-[#E4E3DD]">
+        {steps.map((s) => {
+          const dotColor =
+            s.statusTone === "warn"
+              ? "bg-[#D97706]"
+              : s.statusTone === "accent"
+                ? "bg-[#16A34A]"
+                : "bg-[#A8A69E]";
+          return (
+            <button
+              key={s.id}
+              type="button"
+              onClick={s.onClick}
+              className="text-left px-4 py-3 hover:bg-[#FBFBFA] transition-colors cursor-pointer group"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-[#6E6D68] tabular-nums">
+                  {s.step}
+                </span>
+                <span className={`w-1.5 h-1.5 rounded-full ${dotColor}`} aria-hidden="true" />
+              </div>
+              <div className="mt-1 text-[13px] font-semibold text-[#1C1B18] group-hover:text-[#15803D] transition-colors">
+                {s.label}
+              </div>
+              <div className="mt-1 flex items-baseline gap-1.5">
+                <span className="text-[18px] font-semibold tabular-nums text-[#1C1B18]">
+                  {s.count}
+                </span>
+                <span className="text-[11px] text-[#6E6D68] truncate">{s.detail}</span>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+export function ProgressMeter({
+  value,
+  max,
+  tone = "accent",
+}: {
+  value: number;
+  max: number;
+  tone?: "accent" | "warn" | "critical";
+}) {
+  const pct = max > 0 ? Math.max(0, Math.min(100, Math.round((value / max) * 100))) : 0;
+  const bar =
+    tone === "critical"
+      ? "bg-[#B91C1C]"
+      : tone === "warn"
+        ? "bg-[#D97706]"
+        : "bg-[#16A34A]";
+  return (
+    <div className="h-1.5 w-full rounded-sm bg-[#ECECE7] overflow-hidden">
+      <div className={`h-full ${bar}`} style={{ width: `${pct}%` }} />
     </div>
   );
 }
@@ -60,52 +172,46 @@ export function SectionCard({
   subtitle,
   actions,
   children,
+  noPadding = false,
   className = "",
 }: {
   title: string;
   subtitle?: string;
   actions?: React.ReactNode;
   children: React.ReactNode;
+  noPadding?: boolean;
   className?: string;
 }) {
   return (
-    <section className={`rounded-md border border-[#E6E5E0] bg-[#FFFFFF] ${className}`}>
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-[#E6E5E0] bg-[#FBFBFA] rounded-t-md">
-        <div>
-          <h2 className="text-[14px] font-semibold text-[#37352F]">{title}</h2>
-          {subtitle ? <p className="text-[12px] text-[#787774] mt-0.5">{subtitle}</p> : null}
+    <section className={`rounded-md border border-[#E4E3DD] bg-[#FFFFFF] ${className}`}>
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-[#E4E3DD] bg-[#FBFBFA] rounded-t-md">
+        <div className="min-w-0">
+          <h2 className="text-[13px] font-semibold text-[#1C1B18]">{title}</h2>
+          {subtitle ? <p className="text-[12px] text-[#6E6D68] mt-0.5">{subtitle}</p> : null}
         </div>
-        {actions ? <div className="flex items-center gap-2">{actions}</div> : null}
+        {actions ? <div className="flex items-center gap-2 shrink-0">{actions}</div> : null}
       </div>
-      <div className="p-4">{children}</div>
+      <div className={noPadding ? "" : "p-4"}>{children}</div>
     </section>
   );
 }
 
-const ACCENT_STATUSES = new Set([
-  "Aktif",
-  "Dipesan",
-  "Selesai",
-  "Lolos",
-  "Diterima",
+const SUCCESS_STATUSES = new Set(["Aktif", "Dipesan", "Selesai", "Lolos", "Diterima"]);
+const WARN_STATUSES = new Set([
+  "Menunggu Persetujuan",
+  "Sebagian Diterima",
+  "Diproses",
+  "Menunggu",
+  "Lolos Sebagian",
+  "Dikirim",
 ]);
-
-const MUTED_STATUSES = new Set([
-  "Nonaktif",
-  "Arsip",
-  "Dibatalkan",
-]);
-
-const CRITICAL_STATUSES = new Set([
-  "Ditolak",
-  "Kritis",
-  "Eskalasi",
-]);
+const CRITICAL_STATUSES = new Set(["Ditolak", "Kritis", "Eskalasi"]);
+const MUTED_STATUSES = new Set(["Nonaktif", "Arsip", "Dibatalkan", "Dijadwalkan"]);
 
 export function StatusBadge({ status }: { status: string }) {
-  if (ACCENT_STATUSES.has(status)) {
+  if (SUCCESS_STATUSES.has(status)) {
     return (
-      <span className="inline-flex items-center gap-1.5 rounded px-2 py-0.5 text-[12px] font-medium bg-[#F0FDF4] text-[#15803D] border border-[#16A34A]/25 whitespace-nowrap">
+      <span className="inline-flex items-center gap-1.5 rounded px-2 py-0.5 text-[11px] font-medium bg-[#ECFDF3] text-[#15803D] border border-[#BBF7D0] whitespace-nowrap">
         <span className="w-1.5 h-1.5 rounded-full bg-[#16A34A]" aria-hidden="true" />
         {status}
       </span>
@@ -113,22 +219,29 @@ export function StatusBadge({ status }: { status: string }) {
   }
   if (CRITICAL_STATUSES.has(status)) {
     return (
-      <span className="inline-flex items-center gap-1.5 rounded px-2 py-0.5 text-[12px] font-medium bg-[#EFEFED] text-[#37352F] border border-[#37352F]/35 whitespace-nowrap">
-        <span className="w-1.5 h-1.5 rounded-full bg-[#37352F]" aria-hidden="true" />
+      <span className="inline-flex items-center gap-1.5 rounded px-2 py-0.5 text-[11px] font-medium bg-[#FEF2F2] text-[#B91C1C] border border-[#FECACA] whitespace-nowrap">
+        <span className="w-1.5 h-1.5 rounded-full bg-[#DC2626]" aria-hidden="true" />
+        {status}
+      </span>
+    );
+  }
+  if (WARN_STATUSES.has(status)) {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded px-2 py-0.5 text-[11px] font-medium bg-[#FFFBEB] text-[#B45309] border border-[#FDE68A] whitespace-nowrap">
+        <span className="w-1.5 h-1.5 rounded-full bg-[#D97706]" aria-hidden="true" />
         {status}
       </span>
     );
   }
   if (MUTED_STATUSES.has(status)) {
     return (
-      <span className="inline-flex items-center gap-1.5 rounded px-2 py-0.5 text-[12px] font-medium bg-[#F6F6F4] text-[#787774] border border-[#E6E5E0] whitespace-nowrap">
+      <span className="inline-flex items-center gap-1.5 rounded px-2 py-0.5 text-[11px] font-medium bg-[#F2F2EE] text-[#6E6D68] border border-[#E4E3DD] whitespace-nowrap">
         {status}
       </span>
     );
   }
   return (
-    <span className="inline-flex items-center gap-1.5 rounded px-2 py-0.5 text-[12px] font-medium bg-[#F6F6F4] text-[#37352F] border border-[#E6E5E0] whitespace-nowrap">
-      <span className="w-1.5 h-1.5 rounded-full bg-[#787774]" aria-hidden="true" />
+    <span className="inline-flex items-center gap-1.5 rounded px-2 py-0.5 text-[11px] font-medium bg-[#F2F2EE] text-[#1C1B18] border border-[#E4E3DD] whitespace-nowrap">
       {status}
     </span>
   );
@@ -148,8 +261,8 @@ export function AlertBanner({
       role={type === "error" ? "alert" : "status"}
       className={`mb-4 flex items-start justify-between gap-3 rounded-md border px-3.5 py-2.5 text-[13px] ${
         type === "error"
-          ? "border-[#37352F]/30 border-l-[3px] border-l-[#37352F] bg-[#EFEFED] text-[#37352F]"
-          : "border-[#16A34A]/30 border-l-[3px] border-l-[#16A34A] bg-[#F0FDF4] text-[#37352F]"
+          ? "border-[#FECACA] border-l-[3px] border-l-[#DC2626] bg-[#FEF2F2] text-[#991B1B]"
+          : "border-[#BBF7D0] border-l-[3px] border-l-[#16A34A] bg-[#ECFDF3] text-[#14532D]"
       }`}
     >
       <span>{message}</span>
@@ -158,7 +271,7 @@ export function AlertBanner({
           type="button"
           onClick={onClose}
           aria-label="Tutup pemberitahuan"
-          className="text-[#787774] hover:text-[#37352F] p-0.5 rounded"
+          className="text-current/70 hover:text-current p-0.5 rounded cursor-pointer"
         >
           <IconClose className="w-3.5 h-3.5" />
         </button>
@@ -176,10 +289,10 @@ export function InlineHint({
 }) {
   const styles =
     tone === "accent"
-      ? "border-[#16A34A]/25 bg-[#F0FDF4] text-[#15803D]"
+      ? "border-[#BBF7D0] bg-[#ECFDF3] text-[#15803D]"
       : tone === "warn"
-        ? "border-[#37352F]/30 bg-[#EFEFED] text-[#37352F]"
-        : "border-[#E6E5E0] bg-[#F6F6F4] text-[#787774]";
+        ? "border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]"
+        : "border-[#E4E3DD] bg-[#F7F7F5] text-[#6E6D68]";
   return (
     <div className={`rounded border px-3 py-2 text-[12px] leading-relaxed ${styles}`}>
       {children}
@@ -210,7 +323,7 @@ export function SecondaryButton({
   return (
     <button
       {...props}
-      className={`inline-flex items-center justify-center gap-1.5 rounded px-3 py-1.5 text-[13px] font-medium bg-[#FFFFFF] text-[#37352F] border border-[#E6E5E0] hover:bg-[#EFEFED] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer ${className}`}
+      className={`inline-flex items-center justify-center gap-1.5 rounded px-3 py-1.5 text-[13px] font-medium bg-[#FFFFFF] text-[#1C1B18] border border-[#E4E3DD] hover:bg-[#F2F2EE] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer ${className}`}
     >
       {children}
     </button>
@@ -218,9 +331,9 @@ export function SecondaryButton({
 }
 
 export const inputClass =
-  "w-full rounded border border-[#E6E5E0] bg-[#FFFFFF] px-2.5 py-1.5 text-[13px] text-[#37352F] placeholder:text-[#787774]/70 focus:border-[#16A34A] focus:outline-none";
+  "w-full rounded border border-[#E4E3DD] bg-[#FFFFFF] px-2.5 py-1.5 text-[13px] text-[#1C1B18] placeholder:text-[#6E6D68]/70 focus:border-[#16A34A] focus:outline-none";
 
-export const labelClass = "block text-[12px] font-medium text-[#37352F] mb-1";
+export const labelClass = "block text-[12px] font-medium text-[#1C1B18] mb-1";
 
 export function NotionModal({
   open,
@@ -294,24 +407,24 @@ export function NotionModal({
         }
         pressedOutsideRef.current = false;
       }}
-      className={`w-[calc(100%-2rem)] ${maxWidth} rounded-md border border-[#E6E5E0] bg-[#FFFFFF] p-0 text-[#37352F]`}
+      className={`w-[calc(100%-2rem)] ${maxWidth} rounded-md border border-[#E4E3DD] bg-[#FFFFFF] p-0 text-[#1C1B18]`}
     >
       {open ? (
         <div className="flex flex-col max-h-[85vh]">
-          <div className="flex items-start justify-between gap-4 px-5 py-4 border-b border-[#E6E5E0] bg-[#FBFBFA]">
+          <div className="flex items-start justify-between gap-4 px-5 py-4 border-b border-[#E4E3DD] bg-[#FBFBFA]">
             <div>
-              <h1 id={titleId} className="text-[16px] font-semibold text-[#37352F]">
+              <h1 id={titleId} className="text-[16px] font-semibold text-[#1C1B18]">
                 {title}
               </h1>
               {subtitle ? (
-                <p className="mt-0.5 text-[12px] text-[#787774]">{subtitle}</p>
+                <p className="mt-0.5 text-[12px] text-[#6E6D68]">{subtitle}</p>
               ) : null}
             </div>
             <button
               type="button"
               onClick={onClose}
               aria-label="Tutup dialog"
-              className="rounded p-1 text-[#787774] hover:bg-[#EFEFED] hover:text-[#37352F] cursor-pointer"
+              className="rounded p-1 text-[#6E6D68] hover:bg-[#ECECE7] hover:text-[#1C1B18] cursor-pointer"
             >
               <IconClose className="w-4 h-4" />
             </button>
@@ -329,41 +442,45 @@ export function DataTable({
   children,
   emptyText = "Belum ada data.",
   isEmpty = false,
+  embedded = false,
 }: {
   caption: string;
   headers: string[];
   children: React.ReactNode;
   emptyText?: string;
   isEmpty?: boolean;
+  embedded?: boolean;
 }) {
   return (
     <div
       tabIndex={0}
       role="region"
       aria-label={caption}
-      className="table-wrapper rounded-md border border-[#E6E5E0] bg-[#FFFFFF]"
+      className={`table-wrapper bg-[#FFFFFF] ${
+        embedded ? "" : "rounded-md border border-[#E4E3DD]"
+      }`}
     >
       <table className="text-[13px] text-left">
         <caption className="visually-hidden">{caption}</caption>
-        <thead className="bg-[#F6F6F4] border-b border-[#E6E5E0]">
+        <thead className="bg-[#F7F7F5] border-b border-[#E4E3DD]">
           <tr>
             {headers.map((h) => (
               <th
                 key={h}
                 scope="col"
-                className="px-3.5 py-2.5 text-[12px] font-medium text-[#787774] whitespace-nowrap border-b border-[#E6E5E0]"
+                className="px-3.5 py-2.5 text-[11px] font-medium uppercase tracking-[0.04em] text-[#6E6D68] whitespace-nowrap border-b border-[#E4E3DD]"
               >
                 {h}
               </th>
             ))}
           </tr>
         </thead>
-        <tbody className="divide-y divide-[#E6E5E0]">
+        <tbody className="divide-y divide-[#E4E3DD]">
           {isEmpty ? (
             <tr>
               <td
                 colSpan={headers.length}
-                className="px-3.5 py-8 text-center text-[13px] text-[#787774]"
+                className="px-3.5 py-8 text-center text-[13px] text-[#6E6D68]"
               >
                 {emptyText}
               </td>
